@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include "Tape.h"
 
 namespace mz2000 {
 class Machine {
@@ -16,6 +17,7 @@ public:
     // ROM storage is owned by the caller and must remain valid.
     void setRoms(const uint8_t* ipl, const uint8_t* font);
     void powerOn();
+    Tape& tape() { return tape_; }
     uint8_t read(uint16_t address) const;
     void write(uint16_t address, uint8_t value);
     uint8_t in(uint16_t port) const;
@@ -37,6 +39,7 @@ private:
     Window window(uint16_t address) const;
     void setPC(uint8_t value);
     uint8_t keyboard() const;
+    Tape tape_;
     uint8_t ram_[65536]{};
     uint8_t gram_[3][PlaneSize]{};
     uint8_t text_[2048]{};

@@ -12,6 +12,7 @@ void Machine::powerOn() {
     std::memset(gram_, 0, sizeof gram_);
     std::memset(text_, 0, sizeof text_);
     releaseKeys();
+    tape_.rewind();
     pa_ = 0xff; pc_ = e8_ = f4_ = f6_ = f7_ = 0; f5_ = 7;
     phase_ = bstTicks_ = 0;
     iplMode_ = true;
@@ -67,7 +68,7 @@ uint8_t Machine::keyboard() const {
 uint8_t Machine::in(uint16_t port) const {
     switch (port & 0xff) {
     case 0xe0: return pa_;
-    case 0xe1: return uint8_t(0x38 | ((keys_[3] & 0x80) ? 0 : 0x80) | (blanking() ? 1 : 0));
+    case 0xe1: return uint8_t(tape_.portB() | ((keys_[3] & 0x80) ? 0 : 0x80) | (blanking() ? 1 : 0));
     case 0xe2: return pc_;
     case 0xe8: return e8_;
     case 0xea: return keyboard();
@@ -85,7 +86,7 @@ void Machine::setPC(uint8_t v) {
 }
 void Machine::out(uint16_t port, uint8_t v) {
     switch (port & 0xff) {
-    case 0xe0: pa_ = v; break;
+    case 0xe0: tape_.controls(pa_, v); pa_ = v; break;
     case 0xe2: setPC(v); break;
     case 0xe3:
         if (v & 0x80) { pa_ = 0; setPC(0); }
@@ -103,6 +104,7 @@ void Machine::out(uint16_t port, uint8_t v) {
     }
 }
 void Machine::tick() {
+    tape_.tick();
     if (++phase_ == FrameTicks) phase_ = 0;
     if (bstTicks_ && --bstTicks_ == 0) {
         iplMode_ = true;

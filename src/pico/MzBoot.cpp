@@ -21,6 +21,7 @@ static Machine machine;
 static mz2000::Cpu cpu(machine);
 static FATFS fs;
 static uint8_t ipl[Machine::RomSize], font[Machine::RomSize];
+static uint8_t tapeImage[mz2000::Tape::MaxSize];
 alignas(4) static uint8_t frame[Machine::Height][Machine::Width];
 static InputReport ps2Report, usbReport;
 static uint8_t usbDev = 0, usbInstance = 0;
@@ -69,6 +70,23 @@ bool readRom(const char* path, uint8_t* dst) {
     f_close(&f);
     return ok;
 }
+// A fixed-name tape for bring-up; no ROM bypass or direct RAM loading.
+// Missing media is valid. A malformed file is reported instead of played.
+bool loadTape() {
+    machine.tape().eject();
+    FIL f;
+    FRESULT r = f_open(&f, "0:/mz/boot.mzt", FA_READ);
+    if (r == FR_NO_FILE) r = f_open(&f, "0:/mz/boot.mzf", FA_READ);
+    if (r == FR_NO_FILE) return true;
+    if (r != FR_OK) return false;
+    const auto size = f_size(&f);
+    UINT n = 0;
+    const bool ok = size <= sizeof tapeImage &&
+        f_read(&f, tapeImage, static_cast<UINT>(size), &n) == FR_OK &&
+        n == size && machine.tape().insert(tapeImage, n);
+    f_close(&f);
+    return ok;
+}
 bool boot() {
     if (f_mount(&fs, "0:", 1) != FR_OK) {
         message("MZ-2000: SD mount failed", "Insert SD and press F10 to retry");
@@ -80,6 +98,10 @@ bool boot() {
     }
     if (!readRom("0:/mz/cgrom.rom", font)) {
         message("MZ-2000: missing or invalid CGROM", "Need /mz/cgrom.rom (2048 bytes), then F10");
+        return false;
+    }
+    if (!loadTape()) {
+        message("MZ-2000: invalid tape", "Check /mz/boot.mzt or boot.mzf, then F10");
         return false;
     }
     machine.setRoms(ipl, font);
@@ -99,7 +121,13 @@ void inputTick() {
     tuh_task();
     ps2.tick();
     const bool reload = held(0x43), reset = held(0x44), mode = held(0x45);
-    if (!running && reload && !oldReload) running = boot();
+    if (reload && !oldReload) {
+        if (!running) running = boot();
+        else if (!loadTape()) {
+            message("MZ-2000: invalid tape", "Check /mz/boot.mzt or boot.mzf, then F10");
+            running = false;
+        }
+    }
     if (running && reset && !oldReset) { machine.powerOn(); cpu.reset(); }
     if (mode && !oldMonitor) monitor = monitor == Machine::Monitor::Green
         ? Machine::Monitor::Colour : Machine::Monitor::Green;

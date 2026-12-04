@@ -10,6 +10,10 @@ add_executable(machine_test machine_test.cpp)
 target_link_libraries(machine_test PRIVATE mz_machine)
 add_test(NAME machine COMMAND machine_test)
 
+add_executable(tape_test tape_test.cpp)
+target_link_libraries(tape_test PRIVATE mz_machine)
+add_test(NAME tape COMMAND tape_test)
+
 add_executable(input_test input_test.cpp)
 target_include_directories(input_test PRIVATE "${MZ_SRC}/..")
 target_link_libraries(input_test PRIVATE mz_machine)
