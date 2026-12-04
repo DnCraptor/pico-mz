@@ -17,19 +17,19 @@ set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards)
 #set(PICO_PLATFORM "rp2040" CACHE STRING "Chip type")
 set(PICO_PLATFORM "rp2350" CACHE STRING "Chip type")
 #set(PICO_BOARD "murmulator" CACHE STRING "Board type")
-#set(PICO_BOARD "murmulator2" CACHE STRING "Board type")
-set(PICO_BOARD "olimex-pico-pc" CACHE STRING "Board type")
+set(PICO_BOARD "murmulator2" CACHE STRING "Board type")
+#set(PICO_BOARD "olimex-pico-pc" CACHE STRING "Board type")
 #set(PICO_BOARD "pimoroni-pico-dv" CACHE STRING "Board type")
 #set(PICO_BOARD "waveshare_rp2040_pizero" CACHE STRING "Board type")
 #set(PICO_BOARD "waveshare_rp2350_pizero" CACHE STRING "Board type")
 
 #set(m1p2-launcher ON)
 
-set(RGB_TV ON)
+set(RGB_TV OFF)
 #set(SOFTTV ON)
 #set(TV_NTSC ON)
 #set(VGA_DRV ON)
-#set(HDMI_DVI ON)
+set(HDMI_DVI ON)
 
 #ignored for HDMI
 #set(CPU_MHZ 366)
@@ -119,24 +119,36 @@ add_subdirectory(drivers/psram)
 
 #target_compile_definitions(${PROJECT_NAME} PRIVATE VGA)
 
-# INCLUDE FILES THAT SHOULD BE COMPILED:
-#GLOB_RECURSE
-file(GLOB SRC
-    "src/**.cpp"
-    "src/**.c"
-    "src/pico/**.cpp"
-    "src/pico/**.c"
+# Stage 2: first RP2350/HDMI boot. The retained Korvet Main.cpp still
+# depends on the absent Emu80 PAL and is not part of this target.
+if(NOT PICO_PLATFORM MATCHES "^rp2350" OR NOT HDMI_DVI OR RGB_TV OR SOFTTV OR TFT OR HDMI OR NOT KBDUSB)
+    message(FATAL_ERROR "Stage 2 requires RP2350, HDMI_DVI and KBDUSB")
+endif()
+
+set(MZ_CHIPS_INCLUDE_DIR "" CACHE PATH "Directory containing floooh/chips z80.h")
+if(NOT MZ_CHIPS_INCLUDE_DIR)
+    include(FetchContent)
+    FetchContent_Declare(chips
+        GIT_REPOSITORY https://github.com/floooh/chips.git
+        GIT_TAG 7ef8776f637a6424ac615da64de6b968b06de791)
+    FetchContent_GetProperties(chips)
+    if(NOT chips_POPULATED)
+        FetchContent_Populate(chips)
+    endif()
+    set(MZ_CHIPS_INCLUDE_DIR "${chips_SOURCE_DIR}/chips")
+endif()
+if(NOT EXISTS "${MZ_CHIPS_INCLUDE_DIR}/z80.h")
+    message(FATAL_ERROR "MZ_CHIPS_INCLUDE_DIR must contain z80.h")
+endif()
+
+set(SRC
+    src/pico/MzBoot.cpp
+    src/mz2000/Machine.cpp
+    src/mz2000/Cpu.cpp
 )
 
-# The firmware contains a single statically constructed mz machine.
-# Keep shared device implementations, but do not compile other platform models.
-message(STATUS "Add source files:")
-foreach (SRC_FILE IN LISTS SRC)
-    message(STATUS "${SRC_FILE}")
-endforeach ()
-message(STATUS "")
-
 add_executable(${PROJECT_NAME} ${SRC})
+target_include_directories(${PROJECT_NAME} PRIVATE "${MZ_CHIPS_INCLUDE_DIR}")
 
 # pull in common dependencies
 target_link_libraries(${PROJECT_NAME} PRIVATE

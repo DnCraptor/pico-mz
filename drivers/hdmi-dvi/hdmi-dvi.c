@@ -31,9 +31,9 @@
 #include "hardware/structs/bus_ctrl.h"
 #include "pico/stdlib.h"
 
-#define PICTURE_W 626
+#define PICTURE_W 640
 #define PICTURE_H 288
-#define BORDER_X ((DVI_FRAME_WIDTH - PICTURE_W) / 2)    // 87
+#define BORDER_X ((DVI_FRAME_WIDTH - PICTURE_W) / 2)    // 80
 #define BORDER_Y ((DVI_FRAME_HEIGHT - PICTURE_H) / 2)   // 6
 
 #define KORVET_PICTURE_W 512
