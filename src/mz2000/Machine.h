@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include "Tape.h"
+#include "Pit8253.h"
+#include "Beeper.h"
 
 namespace mz2000 {
 class Machine {
@@ -20,7 +22,9 @@ public:
     Tape& tape() { return tape_; }
     uint8_t read(uint16_t address) const;
     void write(uint16_t address, uint8_t value);
-    uint8_t in(uint16_t port) const;
+    uint8_t in(uint16_t port);
+    using AudioSink = void (*)(int16_t);
+    void setAudioSink(AudioSink sink) { audioSink_ = sink; beeper_.reset(); }
     void out(uint16_t port, uint8_t value);
     void key(unsigned row, unsigned bit, bool pressed);
     void releaseKeys();
@@ -40,6 +44,9 @@ private:
     void setPC(uint8_t value);
     uint8_t keyboard() const;
     Tape tape_;
+    Pit8253 pit_;
+    Beeper beeper_;
+    AudioSink audioSink_ = nullptr;
     uint8_t ram_[65536]{};
     uint8_t gram_[3][PlaneSize]{};
     uint8_t text_[2048]{};

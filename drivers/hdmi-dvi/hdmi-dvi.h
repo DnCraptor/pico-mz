@@ -39,4 +39,7 @@ void hdmi_dvi_core_loop(void);
 // До инициализации DVI отсчёт безопасно отбрасывается.
 void hdmi_dvi_push_audio_sample(int16_t left, int16_t right);
 
+// Mono PCM at exactly 48 kHz, duplicated to both HDMI channels.
+void mz_hdmi_push_audio_sample(int16_t sample);
+
 #endif // HDMI_DVI_H

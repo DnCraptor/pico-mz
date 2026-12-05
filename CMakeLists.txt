@@ -56,6 +56,7 @@ ENDIF()
 
 # MZ-2000: 640x480@60 is the default; 800x600 is retained for A/B tests.
 option(MZ_HDMI_640 "Use 640x480 HDMI instead of 800x600" ON)
+option(MZ_HDMI_AUDIO "Enable MZ-2000 beeper over HDMI" ON)
 IF(HDMI_DVI)
     IF(MZ_HDMI_640)
         SET(CPU_MHZ 252)
@@ -368,8 +369,9 @@ ELSEIF(HDMI_DVI)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
         HDMI_DVI
         DVI_DEFAULT_SERIAL_CONFIG=${DVI_PIN_CFG}
-        DVI_N_TMDS_BUFFERS=3
+        DVI_N_TMDS_BUFFERS=4
         $<$<BOOL:${MZ_HDMI_640}>:MZ_HDMI_640=1>
+        $<$<BOOL:${MZ_HDMI_AUDIO}>:MZ_HDMI_AUDIO=1>
     )
     IF(${PICO_BOARD} MATCHES "olimex-pico-pc")
         # Такт HDMI (GPIO12/13) — от PIO, а не от ШИМ: блок ШИМ 6 этих

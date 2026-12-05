@@ -212,6 +212,9 @@ int main() {
     multicore_launch_core1(videoCore);
     multicore_fifo_pop_blocking(); // framebuffer initialized by core1
     running = boot();
+#ifdef MZ_HDMI_AUDIO
+    machine.setAudioSink(mz_hdmi_push_audio_sample);
+#endif
     uint64_t deadline = time_us_64();
     unsigned frameTicks = 0;
     while (true) {

@@ -13,6 +13,8 @@ void Machine::powerOn() {
     std::memset(text_, 0, sizeof text_);
     releaseKeys();
     tape_.rewind();
+    pit_.reset();
+    beeper_.reset();
     pa_ = 0xff; pc_ = e8_ = f4_ = f6_ = f7_ = 0; f5_ = 7;
     phase_ = bstTicks_ = 0;
     iplMode_ = true;
@@ -65,11 +67,12 @@ uint8_t Machine::keyboard() const {
     }
     return row < 12 ? uint8_t(~keys_[row]) : 0xff;
 }
-uint8_t Machine::in(uint16_t port) const {
+uint8_t Machine::in(uint16_t port) {
     switch (port & 0xff) {
     case 0xe0: return pa_;
     case 0xe1: return uint8_t(tape_.portB() | ((keys_[3] & 0x80) ? 0 : 0x80) | (blanking() ? 1 : 0));
     case 0xe2: return pc_;
+    case 0xe4: case 0xe5: case 0xe6: case 0xe7: return pit_.read(port & 3);
     case 0xe8: return e8_;
     case 0xea: return keyboard();
     default: return 0xff;
@@ -95,7 +98,9 @@ void Machine::out(uint16_t port, uint8_t v) {
             setPC(v & 1 ? uint8_t(pc_ | mask) : uint8_t(pc_ & ~mask));
         }
         break;
+    case 0xe4: case 0xe5: case 0xe6: case 0xe7: pit_.write(port & 3, v); break;
     case 0xe8: e8_ = v; break;
+    case 0xf0: case 0xf1: case 0xf2: case 0xf3: pit_.pulseGates(); break;
     case 0xf4: f4_ = v; break;
     case 0xf5: f5_ = v; break;
     case 0xf6: f6_ = v; break;
@@ -105,6 +110,11 @@ void Machine::out(uint16_t port, uint8_t v) {
 }
 void Machine::tick() {
     tape_.tick();
+    pit_.tick();
+    if (audioSink_) {
+        int16_t sample;
+        if (beeper_.tick(speaker(), sample)) audioSink_(sample);
+    }
     if (++phase_ == FrameTicks) phase_ = 0;
     if (bstTicks_ && --bstTicks_ == 0) {
         iplMode_ = true;

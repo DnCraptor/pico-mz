@@ -11,6 +11,7 @@
 #include "graphics.h"
 #include "font8x8.h"
 #include "pico/MzPackedVideo.h"
+#include "pico/MzTmds.h"
 
 #include "dvi.h"
 #include "dvi_timing.h"
@@ -40,6 +41,10 @@ static struct dvi_inst dvi0;
 
 #define HDMI_AUDIO_INPUT_RATE 50000
 #define HDMI_AUDIO_RATE 48000
+#ifdef MZ_HDMI_AUDIO
+#define HDMI_AUDIO_BUFFER_SIZE 1024
+static audio_sample_t hdmi_audio_buffer[HDMI_AUDIO_BUFFER_SIZE];
+#endif
 
 static volatile bool hdmi_audio_ready = false;
 
@@ -71,6 +76,12 @@ void hdmi_audio_enqueue(int16_t left, int16_t right)
     sample->channels[0] = left;
     sample->channels[1] = right;
     increase_write_pointer(&dvi0.audio_ring, 1);
+}
+
+// MZ-2000 already generates exactly 48 kHz; bypass the donor resampler.
+void __not_in_flash_func(mz_hdmi_push_audio_sample)(int16_t sample)
+{
+    hdmi_audio_enqueue(sample, sample);
 }
 
 void __not_in_flash_func(hdmi_dvi_push_audio_sample)(
@@ -155,7 +166,14 @@ static int vector_span_width = -1;
 
 // Символы TMDS для 64 цветов: шесть слов на цвет (две полярности x три канала)
 static uint32_t __attribute__((aligned(4))) tmds_palette[64 * 6];
-static uint16_t mz_rgb_pairs[256];
+_Static_assert(DVI_SYMBOLS_PER_WORD == 2 && DWORDS_PER_PLANE % 4 == 0, "MZ TMDS pair ABI");
+static mz_tmds_table_t mz_tmds_table;
+static uint32_t mz_cached_tmds[TMDS_WORDS];
+static uint8_t mz_cached_row[MZ_VIDEO_STRIDE] __attribute__((aligned(4)));
+static bool mz_cache_valid;
+#if DVI_FRAME_WIDTH != MZ_VIDEO_WIDTH
+static uint8_t mz_padded_row[DVI_FRAME_WIDTH / 2] __attribute__((aligned(4)));
+#endif
 
 static uint8_t border_color = 0;
 
@@ -719,15 +737,32 @@ void __not_in_flash_func(hdmi_dvi_core_loop)(void) {
                 if (mz_y < 0 || mz_y >= PICTURE_H) {
                     copy_words(tmdsbuf, blank_tmds, TMDS_WORDS);
                 } else {
-#if DVI_FRAME_WIDTH != MZ_VIDEO_WIDTH
-                    video_fill_u8(line_buf, border_color, sizeof(line_buf));
-#endif
                     const uint8_t* row = mz_frame + (unsigned)mz_y * MZ_VIDEO_STRIDE;
-                    uint16_t* dst = (uint16_t*)(line_buf + BORDER_X);
-                    for (unsigned x = 0; x < MZ_VIDEO_STRIDE; ++x)
-                        dst[x] = mz_rgb_pairs[row[x]];
-                    tmds_encode_palette_data((const uint32_t*)line_buf,
-                                             tmds_palette, tmdsbuf, DVI_FRAME_WIDTH, 6);
+                    if (mz_cache_valid && mz_tmds_rows_equal(row, mz_cached_row, MZ_VIDEO_STRIDE)) {
+                        copy_words(tmdsbuf, mz_cached_tmds, TMDS_WORDS);
+                    } else {
+                        const uint8_t* packed = row;
+#if DVI_FRAME_WIDTH != MZ_VIDEO_WIDTH
+                        // Black side bars are part of the exact disparity sequence.
+                        // The static buffer's outer pixels remain zero.
+                        video_copy_u8(mz_padded_row + BORDER_X / 2, row, MZ_VIDEO_STRIDE);
+                        packed = mz_padded_row;
+#endif
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(__thumb__)
+                        mz_tmds_encode_pairs_m33(&mz_tmds_table, packed, tmdsbuf, DWORDS_PER_PLANE);
+#else
+                        mz_tmds_encode_pairs(&mz_tmds_table, packed, tmdsbuf, DWORDS_PER_PLANE);
+#endif
+                        // Populate the private cache only if the next row repeats.
+                        // Unique rows incur no extra TMDS copy, and DMA never owns
+                        // the cache itself. The key is copied, not a borrowed slot.
+                        mz_cache_valid = mz_y + 1 < PICTURE_H &&
+                            mz_tmds_rows_equal(row, row + MZ_VIDEO_STRIDE, MZ_VIDEO_STRIDE);
+                        if (mz_cache_valid) {
+                            video_copy_u8(mz_cached_row, row, MZ_VIDEO_STRIDE);
+                            copy_words(mz_cached_tmds, tmdsbuf, TMDS_WORDS);
+                        }
+                    }
                 }
                 queue_add_blocking_u32(&dvi0.q_tmds_valid, &tmdsbuf);
                 continue;
@@ -879,8 +914,7 @@ void graphics_init(void) {
 #endif
     menu_text_build_pair_lut();
     menu_text_clear_for_mode();
-    for (unsigned i = 0; i < 256; ++i)
-        mz_rgb_pairs[i] = mz_rgb222_pair((uint8_t)i);
+    mz_tmds_init(&mz_tmds_table);
 
     build_palette(true);
     build_blank_line();
@@ -929,8 +963,13 @@ void graphics_init(void) {
 #endif
     dvi_init(&dvi0, next_striped_spin_lock_num(), next_striped_spin_lock_num());
 
-    // No emulated audio source yet. Keep DVI video-only until audio bring-up;
-    // data islands would add IRQ load and require mode-specific CTS.
+#ifdef MZ_HDMI_AUDIO
+    // At 48 kHz with N=6144, CTS is the pixel clock in kHz.
+    // Derive it from the selected timing (25200 or 40000), not clk_sys.
+    dvi_audio_sample_buffer_set(&dvi0, hdmi_audio_buffer, HDMI_AUDIO_BUFFER_SIZE);
+    dvi_set_audio_freq(&dvi0, HDMI_AUDIO_RATE, dvi0.timing->bit_clk_khz / 10u, 6144);
+    hdmi_audio_ready = true;
+#endif
     // Как в PICO-BK: приоритет шины ядру 1, иначе обращения ядра 0 к памяти
     // подтормаживают выдачу строк. И явное обнуление полей кадра — dvi_init
     // их не трогает.
