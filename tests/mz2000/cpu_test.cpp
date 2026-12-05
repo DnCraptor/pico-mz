@@ -21,5 +21,21 @@ int main() {
     for (unsigned i=0; i<sizeof sound; ++i) ipl[i]=sound[i];
     m.setAudioSink(audio); m.powerOn(); cpu.reset(); cpu.run(400000);
     if (samples!=4800 || positive<1500 || negative<1500) return 1;
-    std::puts("MZ-2000 CPU smoke and PIT sound tests passed");
+    // Cold IPL writes a small program through the upper RAM alias, then
+    // NST switches to normal mapping and resets PC to zero.
+    const uint8_t boot[] = {0x21,0x00,0x80,0x36,0x3e,0x23,0x36,0x5a,
+        0x23,0x36,0x32,0x23,0x36,0x00,0x23,0x36,0x20,0x23,0x36,0x76,
+        0x3e,0x02,0xd3,0xe2,0x76};
+    for (unsigned i=0; i<sizeof boot; ++i) ipl[i]=boot[i];
+    m.setAudioSink(nullptr); m.powerOn(); cpu.reset();
+    for (unsigned i=0;i<1000;++i) cpu.run(17);
+    if (m.iplMode() || m.read(0x2000)!=0x5a) return 1;
+    // Many short slices must not accumulate instruction-end overrun.
+    const unsigned delta=(m.frameTick()+Machine::FrameTicks-17000)%Machine::FrameTicks;
+#ifdef MZ_Z80_JLS
+    if (delta>Machine::LineTicks+32) return 1;
+#else
+    if (delta!=0) return 1;
+#endif
+    std::puts("MZ-2000 CPU smoke, PIT sound, NST and slice timing tests passed");
 }

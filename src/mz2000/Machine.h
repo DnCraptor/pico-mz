@@ -20,6 +20,10 @@ public:
     void setRoms(const uint8_t* ipl, const uint8_t* font);
     void powerOn();
     Tape& tape() { return tape_; }
+    // 2 KiB pages, including IPL aliasing and the text VRAM mirror.
+    // VRAM writes must go through write() for dirty tracking.
+    struct MemoryPage { const uint8_t* read; uint8_t* write; bool contended; };
+    MemoryPage memoryPage(unsigned page);
     uint8_t read(uint16_t address) const;
     void write(uint16_t address, uint8_t value);
     uint8_t in(uint16_t port);
@@ -29,6 +33,11 @@ public:
     void key(unsigned row, unsigned bit, bool pressed);
     void releaseKeys();
     void tick();
+    // Advance peripherals over a period with no external I/O changes.
+    void advance(unsigned ticks);
+    // Earliest pending BST reset is a synchronization barrier for the fast CPU.
+    bool resetDue(unsigned pending) const { return bstTicks_ && pending >= bstTicks_; }
+    unsigned waitTicks(uint16_t address, unsigned pending) const;
     bool blanking() const;
     bool videoWait(uint16_t address) const;
     Reset takeReset() {

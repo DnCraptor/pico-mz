@@ -28,6 +28,23 @@ Machine::Window MZ_HOT(window) Machine::window(uint16_t a) const {
     if (!(e8_ & 0x40)) return Window::Graphics;
     return a >= 0xd000 && a < 0xe000 ? Window::Text : Window::Ram;
 }
+Machine::MemoryPage MZ_HOT(memory_page) Machine::memoryPage(unsigned page) {
+    if (page >= 32) return {nullptr, nullptr, false};
+    const unsigned a = page << 11;
+    switch (window(uint16_t(a))) {
+    case Window::Text: return {text_, nullptr, true};
+    case Window::Graphics: {
+        const unsigned p = f7_ & 3;
+        return {p ? gram_[p-1] + (a & 0x3fff) : nullptr, nullptr, true};
+    }
+    case Window::Ram: break;
+    }
+    if (!iplMode_ || a >= 0x8000) {
+        uint8_t* p = ram_ + (iplMode_ ? a - 0x8000 : a);
+        return {p, p, false};
+    }
+    return {a == 0 ? ipl_ : nullptr, nullptr, false};
+}
 uint8_t MZ_HOT(read) Machine::read(uint16_t a) const {
     switch (window(a)) {
     case Window::Text: return text_[a & 0x7ff];
@@ -141,6 +158,32 @@ void MZ_HOT(tick) Machine::tick() {
         iplMode_ = true;
         reset_ = Reset::Ipl;
     }
+}
+void MZ_HOT(advance) Machine::advance(unsigned ticks) {
+    if (!ticks) return;
+    tape_.advanceTicks(ticks);
+    pit_.advance(ticks);
+    if (audioSink_) beeper_.advance(ticks, speaker(), audioSink_);
+    if (bstTicks_) {
+        if (ticks >= bstTicks_) {
+            bstTicks_ = 0;
+            iplMode_ = true;
+            reset_ = Reset::Ipl;
+        } else bstTicks_ -= ticks;
+    }
+    // Fast CPU syncs at most once per 253 T, except for a bounded WAIT.
+    // Avoid a division on that path, while supporting larger host-test spans.
+    if (ticks >= FrameTicks) ticks %= FrameTicks;
+    phase_ += ticks;
+    if (phase_ >= FrameTicks) phase_ -= FrameTicks;
+}
+unsigned MZ_HOT(wait_ticks) Machine::waitTicks(uint16_t a, unsigned pending) const {
+    if (window(a) == Window::Ram) return 0;
+    unsigned p = phase_ + pending;
+    if (p >= FrameTicks) p %= FrameTicks;
+    if (p >= 218 * LineTicks) return 0;
+    const unsigned h = p % LineTicks;
+    return h >= 2 && h < 165 ? 165 - h : 0;
 }
 bool MZ_HOT(blanking) Machine::blanking() const {
     return phase_ >= Height * LineTicks || phase_ % LineTicks >= 165;

@@ -28,6 +28,22 @@ public:
         high_ = high ? tail : 0;
         return true;
     }
+    // Integrate constant PC2 over a span, retaining exactly the same sample
+    // boundaries and filter state as tick(). The sink receives every sample.
+    template<class Sink> void advance(unsigned ticks, bool high, Sink sink) {
+        uint64_t units = uint64_t(ticks) * 3u;
+        while (units >= 250u - phase_) {
+            const unsigned n = 250u - phase_;
+            if (high) high_ += n;
+            units -= n;
+            const int32_t input = int32_t(high_ * 48u);
+            dc_ += input - dc_ / 256;
+            sink(int16_t(input - dc_ / 256));
+            phase_ = high_ = 0;
+        }
+        phase_ += unsigned(units);
+        if (high) high_ += unsigned(units);
+    }
 private:
     unsigned phase_ = 0, high_ = 0;
     int32_t dc_ = 0;

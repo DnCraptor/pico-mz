@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Shared firmware and native-test CPU dependency selection.
+set(MZ_Z80_BACKEND "JLS" CACHE STRING "Z80 backend: JLS (fast) or CHIPS (reference)")
+set_property(CACHE MZ_Z80_BACKEND PROPERTY STRINGS JLS CHIPS)
+set(MZ_JLS_SOURCE_DIR "" CACHE PATH "Local checkout of the pinned JLS donor")
+set(MZ_CHIPS_INCLUDE_DIR "" CACHE PATH "Directory containing floooh/chips z80.h")
+
+function(mz_add_z80 target source_dir)
+    include(FetchContent)
+    if(MZ_Z80_BACKEND STREQUAL "JLS")
+        # A compact ancestor of pico-speccy's Z80_JLS, before the many
+        # Spectrum-specific integrations. Only the CPU translation unit and
+        # its three headers are used; the donor's build is never invoked.
+        if(MZ_JLS_SOURCE_DIR)
+            set(jls_root "${MZ_JLS_SOURCE_DIR}")
+        else()
+            FetchContent_Declare(mz_jls
+                GIT_REPOSITORY https://github.com/dcrespo3d/ZX-ESPectrum-Wiimote.git
+                GIT_TAG a4daa30ac6374c588ab37c53a3d9aacb68fd6824)
+            FetchContent_GetProperties(mz_jls)
+            if(NOT mz_jls_POPULATED)
+                FetchContent_Populate(mz_jls)
+            endif()
+            set(jls_root "${mz_jls_SOURCE_DIR}")
+        endif()
+        foreach(path src/Z80_JLS.cpp include/Z80_JLS/z80.h include/Z80_JLS/z80operations.h include/hardconfig.h)
+            if(NOT EXISTS "${jls_root}/${path}")
+                message(FATAL_ERROR "Missing pinned JLS donor file: ${jls_root}/${path}")
+            endif()
+        endforeach()
+        # Keep the dependency intact. Generate a build-local copy with all
+        # 53 Z80 function definitions annotated for RP SRAM. Use the same
+        # source for host tests; MZ_HOT is empty on native builds.
+        file(READ "${jls_root}/src/Z80_JLS.cpp" jls_text)
+        string(REGEX MATCHALL "(^|\n)(void|uint16_t|RegisterPair) Z80::[A-Za-z0-9_]+\\(" jls_defs "${jls_text}")
+        list(LENGTH jls_defs jls_count)
+        if(NOT jls_count EQUAL 53)
+            message(FATAL_ERROR "Unexpected JLS source revision: found ${jls_count} of 53 function definitions")
+        endif()
+        string(REGEX REPLACE "(^|\n)(void|uint16_t|RegisterPair) Z80::([A-Za-z0-9_]+)\\(" "\\1\\2 MZ_HOT(jls_core_\\3) Z80::\\3(" jls_text "${jls_text}")
+        set(jls_generated "${CMAKE_CURRENT_BINARY_DIR}/mz_Z80_JLS.cpp")
+        set(jls_text "#include \"HotCode.h\"\n${jls_text}")
+        if(EXISTS "${jls_generated}")
+            file(READ "${jls_generated}" jls_previous)
+        endif()
+        if(NOT "${jls_previous}" STREQUAL "${jls_text}")
+            file(WRITE "${jls_generated}" "${jls_text}")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${jls_root}/src/Z80_JLS.cpp")
+        target_sources(${target} PRIVATE "${source_dir}/CpuJls.cpp" "${jls_generated}")
+        target_include_directories(${target} PRIVATE "${source_dir}" "${jls_root}/include")
+        target_compile_definitions(${target} PRIVATE MZ_Z80_JLS=1)
+    elseif(MZ_Z80_BACKEND STREQUAL "CHIPS")
+        if(NOT MZ_CHIPS_INCLUDE_DIR)
+            FetchContent_Declare(chips
+                GIT_REPOSITORY https://github.com/floooh/chips.git
+                GIT_TAG 7ef8776f637a6424ac615da64de6b968b06de791)
+            FetchContent_GetProperties(chips)
+            if(NOT chips_POPULATED)
+                FetchContent_Populate(chips)
+            endif()
+            set(MZ_CHIPS_INCLUDE_DIR "${chips_SOURCE_DIR}/chips")
+        endif()
+        if(NOT EXISTS "${MZ_CHIPS_INCLUDE_DIR}/z80.h")
+            message(FATAL_ERROR "MZ_CHIPS_INCLUDE_DIR must contain z80.h")
+        endif()
+        target_sources(${target} PRIVATE "${source_dir}/Cpu.cpp")
+        target_include_directories(${target} PRIVATE "${source_dir}" "${MZ_CHIPS_INCLUDE_DIR}")
+    else()
+        message(FATAL_ERROR "MZ_Z80_BACKEND must be JLS or CHIPS")
+    endif()
+    message(STATUS "MZ Z80 backend: ${MZ_Z80_BACKEND}")
+endfunction()

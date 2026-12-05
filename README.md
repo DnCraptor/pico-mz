@@ -9,7 +9,7 @@
 
 | Компонент | Состояние |
 | --- | --- |
-| Z80 | Потактовый `floooh/chips`, целевая частота 4 МГц |
+| Z80 | Инструкционное ядро Z80_JLS (по умолчанию), `floooh/chips` как референс; цель 4 МГц |
 | Память | 64 КиБ RAM, 3 × 16 КиБ графической VRAM, 2 КиБ текстовой VRAM |
 | ROM | Оригинальные IPL и CGROM, по 2 КиБ, с SD-карты |
 | Видео | 640×200, текст 40/80 колонок, 8 цветов, монохромный зелёный и цветной монитор |
@@ -124,15 +124,23 @@ cmake -G Ninja -S . -B build-mz-p2 \
 cmake --build build-mz-p2 --parallel
 ```
 
-При отсутствии `z80.h` CMake получает закреплённую ревизию floooh/chips
-`7ef8776f637a6424ac615da64de6b968b06de791`. Для автономной сборки задайте
-`-DMZ_CHIPS_INCLUDE_DIR=/path/to/chips/chips` (каталог, содержащий `z80.h`).
+По умолчанию CMake получает закреплённый исходник Z80_JLS из
+`dcrespo3d/ZX-ESPectrum-Wiimote`, коммит `a4daa30ac6374c588ab37c53a3d9aacb68fd6824`.
+Это компактный предшественник основного ядра pico-speccy без привязки к его
+машинной периферии. Из донора собирается только CPU, а не весь эмулятор.
+Для автономной сборки задайте `-DMZ_JLS_SOURCE_DIR=/path/to/donor`.
+
+Референсное потактовое ядро доступно с `-DMZ_Z80_BACKEND=CHIPS`. Для него
+CMake получает floooh/chips `7ef8776f637a6424ac615da64de6b968b06de791`,
+либо можно задать `-DMZ_CHIPS_INCLUDE_DIR=/path/to/chips/chips`.
+Оба backend используют одну машинную логику и один видеотракт.
 
 Опции корневого CMake:
 
 | Опция | По умолчанию | Назначение |
 | --- | --- | --- |
 | `MZ_HDMI_640` | ON | 640×480@60, системная частота 252 МГц; OFF — 800×600@60, 400 МГц |
+| `MZ_Z80_BACKEND` | JLS | Инструкционное ядро; CHIPS — потактовый референс |
 | `MZ_HDMI_AUDIO` | ON | HDMI PCM 48 кГц; OFF — только видео, без звука |
 
 OFF для HDMI Audio не переключает вывод на PWM или I2S. Этот режим
@@ -163,6 +171,10 @@ ctest --test-dir build-mz-host -C Debug --output-on-failure
 
 Для одноконфигурационного генератора `-C Debug` не требуется.
 `MZ_CPU_TEST=OFF` позволяет выполнить остальные тесты без зависимости Z80.
+Для сравнения CPU-тестов используйте разные каталоги сборки с
+`-DMZ_CPU_TEST=ON -DMZ_Z80_BACKEND=JLS` и `-DMZ_CPU_TEST=ON -DMZ_Z80_BACKEND=CHIPS`.
+Тест событий сравнивает пакетные PIT/CMT/PCM/BST и WAIT с потактовой моделью,
+а также проверяет карту памяти по всем адресам и банкам.
 Проверяются машинная логика, кассетные импульсы, матрица клавиатуры,
 упаковка видео, точные TMDS-переходы, PIT, бипер и опционально Z80.
 
@@ -181,6 +193,13 @@ python tests/mz2000/make_sound_tape.py boot-sound.mzt
 ## Архитектура
 
 - `src/mz2000/`: машинная логика, Z80, кассета, PIT, бипер.
+- JLS продвигает время по шинным операциям; CMT/PIT/PCM синхронизируются
+  перед I/O, при отложенном сбросе, на границе среза и примерно раз в строку.
+  WAIT вычисляется сразу в T-states; RAM/ROM используют карту 2-КиБ страниц.
+  Перерасход последней инструкции переносится в следующий срез.
+  Фазы шинного семплирования приближённые, как и прежде; совместимость
+  нового backend с оригинальным IPL и его скорость требуют аппаратного UAT.
+  JLS использует статические регистры и поддерживает одну активную машину.
 - `src/pico/MzBoot.cpp`: загрузка ROM и кассеты, ввод, темп исполнения,
   публикация законченных кадров и передача PCM.
 - Core 0 исполняет CPU и рендерит кадр; Core 1 формирует TMDS.
@@ -211,7 +230,8 @@ python tests/mz2000/make_sound_tape.py boot-sound.mzt
 - [MZ-2K Player](https://github.com/nezipop/mzplayer): логика аппаратуры,
   измеренные тайминги, кассетный формат; MIT notice в `tests/mz2000`.
 - [MAME, mz2000.cpp](https://github.com/mamedev/mame/blob/master/src/mame/sharp/mz2000.cpp): сверка карты аппаратуры.
-- [floooh/chips](https://github.com/floooh/chips): Z80, лицензия zlib/libpng.
+- [Z80_JLS (ZX-ESPectrum-Wiimote)](https://github.com/dcrespo3d/ZX-ESPectrum-Wiimote/tree/a4daa30ac6374c588ab37c53a3d9aacb68fd6824): GPL-3, исходное ядро jsanchezv, порт deesix и оптимизации dcrespo3d; исходные copyright notice сохранены в зависимости.
+- [floooh/chips](https://github.com/floooh/chips): референсный Z80, лицензия zlib/libpng.
 - [PicoMite / pico-mm](https://github.com/DnCraptor/pico-mm): подход к точному
   попарному TMDS-кодированию и повторному использованию строк.
 

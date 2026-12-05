@@ -128,30 +128,15 @@ if(NOT PICO_PLATFORM MATCHES "^rp2350" OR NOT HDMI_DVI OR RGB_TV OR SOFTTV OR TF
     message(FATAL_ERROR "Stage 2 requires RP2350, HDMI_DVI and KBDUSB")
 endif()
 
-set(MZ_CHIPS_INCLUDE_DIR "" CACHE PATH "Directory containing floooh/chips z80.h")
-if(NOT MZ_CHIPS_INCLUDE_DIR)
-    include(FetchContent)
-    FetchContent_Declare(chips
-        GIT_REPOSITORY https://github.com/floooh/chips.git
-        GIT_TAG 7ef8776f637a6424ac615da64de6b968b06de791)
-    FetchContent_GetProperties(chips)
-    if(NOT chips_POPULATED)
-        FetchContent_Populate(chips)
-    endif()
-    set(MZ_CHIPS_INCLUDE_DIR "${chips_SOURCE_DIR}/chips")
-endif()
-if(NOT EXISTS "${MZ_CHIPS_INCLUDE_DIR}/z80.h")
-    message(FATAL_ERROR "MZ_CHIPS_INCLUDE_DIR must contain z80.h")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/MzZ80.cmake")
 
 set(SRC
     src/pico/MzBoot.cpp
     src/mz2000/Machine.cpp
-    src/mz2000/Cpu.cpp
 )
 
 add_executable(${PROJECT_NAME} ${SRC})
-target_include_directories(${PROJECT_NAME} PRIVATE "${MZ_CHIPS_INCLUDE_DIR}")
+mz_add_z80(${PROJECT_NAME} "${CMAKE_CURRENT_LIST_DIR}/src/mz2000")
 
 # pull in common dependencies
 target_link_libraries(${PROJECT_NAME} PRIVATE

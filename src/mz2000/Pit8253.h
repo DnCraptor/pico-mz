@@ -12,6 +12,13 @@ public:
     void tick() {
         if (++divider_ == 128) { divider_ = 0; clock(0); }
     }
+    void advance(unsigned ticks) {
+        // Preserve the exact 128-T divider phase, including zero-length calls.
+        const unsigned tail = unsigned(divider_) + (ticks & 127u);
+        unsigned clocks = (ticks >> 7) + (tail >> 7);
+        divider_ = uint8_t(tail & 127u);
+        while (clocks--) clock(0);
+    }
     void pulseGates() {
         gate(0, false); gate(1, false);
         gate(0, true); gate(1, true);

@@ -49,6 +49,21 @@ public:
         else if (rose & 2) mode_ = atEnd() ? Mode::Stop : Mode::Forward;
         if (rose & 4) mode_ = atEnd() ? Mode::Stop : Mode::Play;
     }
+    // Advance a constant-control interval. PLAY skips directly to pulse
+    // boundaries; retain the existing exact single-step behavior for seeks.
+    void advanceTicks(unsigned ticks) {
+        while (ticks && mode_ != Mode::Stop) {
+            if (mode_ == Mode::Play) {
+                const unsigned remaining = duration_ - offset_;
+                const unsigned n = ticks < remaining ? ticks : remaining;
+                advance(n);
+                ticks -= n;
+            } else {
+                tick();
+                --ticks;
+            }
+        }
+    }
     void tick() {
         switch (mode_) {
         case Mode::Stop: return;
