@@ -245,6 +245,11 @@ static inline uint8_t iec60958_channel_status_bit(int audio_freq, int frame_inde
     return (byte >> (frame_index & 7)) & 1;
 }
 
+#ifdef MZ_HDMI_AUDIO
+// Written only by the HDMI DMA IRQ (core 1); read by core 0.
+volatile uint32_t mz_hdmi_missing_samples = 0;
+#endif
+
 int  __not_in_flash_func(set_audio_sample)(data_packet_t *data_packet, audio_ring_t *audio_ring, const int n, int frameCt, int audio_freq) {
     const int layout = 0;
     const int samplePresent = (1 << n) - 1;
@@ -254,6 +259,10 @@ int  __not_in_flash_func(set_audio_sample)(data_packet_t *data_packet, audio_rin
     data_packet->header[2] = B << 4;
     compute_header_parity(data_packet);
     const int read_size = get_read_size(audio_ring, true);
+#ifdef MZ_HDMI_AUDIO
+    if (read_size < n)
+        mz_hdmi_missing_samples += (uint32_t)(n - read_size);
+#endif
 
     for (int i = 0; i < n; ++i)
     {

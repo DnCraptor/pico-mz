@@ -36,6 +36,25 @@ static uint8_t usbDev = 0, usbInstance = 0;
 static Machine::Monitor monitor = Machine::Monitor::Green;
 static bool running = false;
 static bool oldReset = false, oldMonitor = false, oldReload = false;
+static bool showStats = false, oldStatsKey = false;
+static char statsLine1[78] = "Collecting timing statistics...";
+static char statsLine2[78] = {};
+
+// Bounded integer-only formatting: no pico_printf / __wrap_snprintf dependency.
+struct StatsWriter {
+    char* pos;
+    char* end; // reserved for NUL
+    template <size_t N> explicit StatsWriter(char (&dst)[N])
+        : pos(dst), end(dst + N - 1) { *pos = '\0'; }
+    void put(char c) { if (pos != end) { *pos++ = c; *pos = '\0'; } }
+    void text(const char* s) { while (*s) put(*s++); }
+    void number(uint32_t value) {
+        char digits[10];
+        unsigned n = 0;
+        do { digits[n++] = char('0' + value % 10u); value /= 10u; } while (value);
+        while (n) put(digits[--n]);
+    }
+};
 
 // Flash timing from donor Main.cpp; executed in SRAM.
 void __not_in_flash_func(setFlashTiming)(uint32_t mhz) {
@@ -140,6 +159,12 @@ void render() {
         machine.renderLine(y, renderScratch, monitor);
         mz_pack_line(frames[slot][y], renderScratch);
     }
+    if (showStats) {
+        // Draw only on the unpublished back buffer.
+        std::memset(frames[slot][184], 0, 16 * MZ_VIDEO_STRIDE);
+        messageText(slot, 184, 7, statsLine1);
+        messageText(slot, 192, 7, statsLine2);
+    }
     queue_add_blocking(&readyFrames, &slot);
 }
 bool held(uint8_t key) { return ps2Report.has(key) || usbReport.has(key); }
@@ -147,6 +172,9 @@ void inputTick() {
     tuh_task();
     ps2.tick();
     const bool reload = held(0x43), reset = held(0x44), mode = held(0x45);
+    const bool statsKey = held(0x42) && (held(0xe0) || held(0xe4)); // Ctrl+F9
+    if (statsKey && !oldStatsKey) showStats = !showStats;
+    oldStatsKey = statsKey;
     if (reload && !oldReload) {
         if (!running) running = boot();
         else if (!loadTape()) {
@@ -217,6 +245,10 @@ int main() {
 #endif
     uint64_t deadline = time_us_64();
     unsigned frameTicks = 0;
+    uint64_t statsSince = deadline;
+    uint32_t measuredTicks = 0, maxRenderUs = 0, resyncs = 0;
+    uint32_t previousMissing = 0, previousDropped = 0, fill = 0;
+    mz_hdmi_audio_stats(&previousMissing, &previousDropped, &fill);
     while (true) {
         inputTick();
         if (running) {
@@ -225,14 +257,43 @@ int main() {
                 const unsigned remain = Machine::FrameTicks - frameTicks;
                 const unsigned n = budget < remain ? budget : remain;
                 cpu.run(n);
+                measuredTicks += n;
                 budget -= n;
                 frameTicks += n;
-                if (frameTicks == Machine::FrameTicks) { render(); frameTicks = 0; }
+                if (frameTicks == Machine::FrameTicks) {
+                    const uint64_t start = time_us_64();
+                    render();
+                    const uint32_t us = uint32_t(time_us_64() - start);
+                    if (us > maxRenderUs) maxRenderUs = us;
+                    frameTicks = 0;
+                }
             }
         }
         deadline += 1000;
-        const uint64_t now = time_us_64();
+        uint64_t now = time_us_64();
+        if (now - statsSince >= 1000000u) {
+            uint32_t missing, dropped;
+            mz_hdmi_audio_stats(&missing, &dropped, &fill);
+            const uint32_t elapsed = uint32_t(now - statsSince);
+            const unsigned khz = unsigned(uint64_t(measuredTicks) * 1000u / elapsed);
+            // Report actual ticks per wall-clock second, and counts over this interval.
+            if (showStats) {
+                StatsWriter a(statsLine1);
+                a.text("Z80 "); a.number(khz);
+                a.text(" kHz  Render max "); a.number(maxRenderUs);
+                a.text(" us  Resync "); a.number(resyncs);
+                StatsWriter b(statsLine2);
+                b.text("PCM missing "); b.number(missing - previousMissing);
+                b.text("  dropped "); b.number(dropped - previousDropped);
+                b.text("  fill "); b.number(fill);
+            }
+            previousMissing = missing;
+            previousDropped = dropped;
+            statsSince = now;
+            measuredTicks = maxRenderUs = resyncs = 0;
+            now = time_us_64();
+        }
         if (now < deadline) sleep_us(deadline - now);
-        else if (now - deadline > 2000) deadline = now;
+        else if (now - deadline > 2000) { deadline = now; ++resyncs; }
     }
 }

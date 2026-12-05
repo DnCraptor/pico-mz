@@ -41,5 +41,6 @@ void hdmi_dvi_push_audio_sample(int16_t left, int16_t right);
 
 // Mono PCM at exactly 48 kHz, duplicated to both HDMI channels.
 void mz_hdmi_push_audio_sample(int16_t sample);
+void mz_hdmi_audio_stats(uint32_t* missing, uint32_t* dropped, uint32_t* fill);
 
 #endif // HDMI_DVI_H

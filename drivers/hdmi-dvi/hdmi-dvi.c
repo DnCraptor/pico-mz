@@ -47,6 +47,10 @@ static audio_sample_t hdmi_audio_buffer[HDMI_AUDIO_BUFFER_SIZE];
 #endif
 
 static volatile bool hdmi_audio_ready = false;
+#ifdef MZ_HDMI_AUDIO
+extern volatile uint32_t mz_hdmi_missing_samples;
+static uint32_t mz_hdmi_dropped_samples = 0; // core 0 only
+#endif
 
 /*
  * SoundMixer generates exactly 50 kHz. HDMI/libdvi consumes 48 kHz.
@@ -68,14 +72,31 @@ static int16_t hdmi_resampler_prev_right = 0;
 static inline __attribute__((always_inline))
 void hdmi_audio_enqueue(int16_t left, int16_t right)
 {
-    if (!hdmi_audio_ready ||
-        get_write_size(&dvi0.audio_ring, false) == 0)
+    if (!hdmi_audio_ready) return;
+    if (get_write_size(&dvi0.audio_ring, false) == 0) {
+#ifdef MZ_HDMI_AUDIO
+        ++mz_hdmi_dropped_samples;
+#endif
         return;
+    }
 
     audio_sample_t* sample = get_write_pointer(&dvi0.audio_ring);
     sample->channels[0] = left;
     sample->channels[1] = right;
     increase_write_pointer(&dvi0.audio_ring, 1);
+}
+
+// Monotonic counters; do not reset the IRQ-owned counter from core 0.
+// Ring occupancy is an instantaneous snapshot, not its minimum.
+void mz_hdmi_audio_stats(uint32_t* missing, uint32_t* dropped, uint32_t* fill)
+{
+#ifdef MZ_HDMI_AUDIO
+    *missing = mz_hdmi_missing_samples;
+    *dropped = mz_hdmi_dropped_samples;
+    *fill = hdmi_audio_ready ? get_read_size(&dvi0.audio_ring, true) : 0;
+#else
+    *missing = *dropped = *fill = 0;
+#endif
 }
 
 // MZ-2000 already generates exactly 48 kHz; bypass the donor resampler.
