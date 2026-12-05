@@ -122,8 +122,8 @@ bool readRom(const char* path, uint8_t* dst) {
     f_close(&f);
     return ok;
 }
-// Validate the header before replacing the live image. Do not allocate a
-// second 64-KiB tape buffer. If the body read fails, eject the partial image.
+// Validate all record headers before replacing the live image. No second
+// image buffer; a failed full read after validation leaves the deck empty.
 enum class TapeLoad { Ok, Missing, Invalid, IoError };
 void ejectTape() {
     machine.tape().eject();
@@ -141,18 +141,20 @@ TapeLoad loadTape(const char* path) {
         f_close(&f);
         return TapeLoad::Invalid;
     }
-    if (f_read(&f, header, sizeof header, &n) != FR_OK || n != sizeof header) {
-        f_close(&f);
-        return TapeLoad::IoError;
+    for (FSIZE_t pos = 0; pos < size;) {
+        if (size - pos <= sizeof header) { f_close(&f); return TapeLoad::Invalid; }
+        if (f_lseek(&f, pos) != FR_OK || f_read(&f, header, sizeof header, &n) != FR_OK || n != sizeof header) {
+            f_close(&f); return TapeLoad::IoError;
+        }
+        const unsigned body = mz2000::Tape::bodySize(header);
+        if (!body || body > size - pos - sizeof header) {
+            f_close(&f); return TapeLoad::Invalid;
+        }
+        pos += sizeof header + body;
     }
-    const unsigned body = unsigned(header[0x12]) | (unsigned(header[0x13]) << 8);
-    if (!body || size != sizeof header + body) {
-        f_close(&f);
-        return TapeLoad::Invalid;
-    }
+    if (f_lseek(&f, 0) != FR_OK) { f_close(&f); return TapeLoad::IoError; }
     ejectTape();
-    std::memcpy(tapeImage, header, sizeof header);
-    const bool readOK = f_read(&f, tapeImage + sizeof header, body, &n) == FR_OK && n == body;
+    const bool readOK = f_read(&f, tapeImage, static_cast<UINT>(size), &n) == FR_OK && n == size;
     const bool closeOK = f_close(&f) == FR_OK;
     if (!readOK || !closeOK) return TapeLoad::IoError;
     if (!machine.tape().insert(tapeImage, size)) return TapeLoad::Invalid;
@@ -337,7 +339,7 @@ void handleBrowser(uint16_t edges) {
                 switch (loadTape(path)) {
                 case TapeLoad::Ok: closeBrowser(!(held(0xe1) || held(0xe5))); return;
                 case TapeLoad::Missing: browserStatus = "File disappeared; R to refresh"; break;
-                case TapeLoad::Invalid: browserStatus = "Invalid or unsupported single-block MZT/MZF"; break;
+                case TapeLoad::Invalid: browserStatus = "Invalid MZT/MZF or larger than 80 KiB"; break;
                 case TapeLoad::IoError: browserStatus = "SD read failed; inspect Tape above"; break;
                 }
             }

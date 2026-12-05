@@ -51,6 +51,10 @@ add_executable(tape_monitor_test tape_monitor_test.cpp)
 target_link_libraries(tape_monitor_test PRIVATE mz_machine)
 add_test(NAME tape_monitor COMMAND tape_monitor_test)
 
+add_executable(multi_tape_test multi_tape_test.cpp)
+target_link_libraries(multi_tape_test PRIVATE mz_machine)
+add_test(NAME multi_tape COMMAND multi_tape_test)
+
 option(MZ_CPU_TEST "Build Z80 integration test (selected backend)" OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/MzZ80.cmake")
 if(MZ_CPU_TEST)
