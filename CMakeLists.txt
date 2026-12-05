@@ -54,13 +54,15 @@ IF(${PICO_BOARD} MATCHES "olimex-pico-pc")
     SET(HDMI_DVI ON)
 ENDIF()
 
-# При HDMI частота ядра задаётся видеорежимом: битовая частота TMDS равна
-# системной, а 800x600@60 требует ровно 400 МГц.
+# MZ-2000: 640x480@60 is the default; 800x600 is retained for A/B tests.
+option(MZ_HDMI_640 "Use 640x480 HDMI instead of 800x600" ON)
 IF(HDMI_DVI)
-    IF(NOT CPU_MHZ EQUAL 400)
-        message(STATUS ">>> HDMI_DVI: CPU_MHZ принудительно 400 (было ${CPU_MHZ})")
+    IF(MZ_HDMI_640)
+        SET(CPU_MHZ 252)
+    ELSE()
+        SET(CPU_MHZ 400)
     ENDIF()
-    SET(CPU_MHZ 400)
+    message(STATUS ">>> HDMI_DVI: CPU_MHZ=${CPU_MHZ}")
 ENDIF()
 # TODO: 2040
 IF(RGB_TV)
@@ -367,6 +369,7 @@ ELSEIF(HDMI_DVI)
         HDMI_DVI
         DVI_DEFAULT_SERIAL_CONFIG=${DVI_PIN_CFG}
         DVI_N_TMDS_BUFFERS=3
+        $<$<BOOL:${MZ_HDMI_640}>:MZ_HDMI_640=1>
     )
     IF(${PICO_BOARD} MATCHES "olimex-pico-pc")
         # Такт HDMI (GPIO12/13) — от PIO, а не от ШИМ: блок ШИМ 6 этих

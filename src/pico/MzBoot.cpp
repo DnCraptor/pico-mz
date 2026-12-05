@@ -3,6 +3,7 @@
 #include <cstring>
 #include <pico/stdlib.h>
 #include <pico/multicore.h>
+#include <pico/util/queue.h>
 #include <hardware/clocks.h>
 #include <hardware/vreg.h>
 #include <hardware/watchdog.h>
@@ -13,6 +14,8 @@
 #include "ps2kbd_mrmltr.h"
 #include "mz2000/Cpu.h"
 #include "MzInput.h"
+#include "MzPackedVideo.h"
+#include "font8x8.h"
 
 namespace {
 using mz2000::Machine;
@@ -22,7 +25,12 @@ static mz2000::Cpu cpu(machine);
 static FATFS fs;
 static uint8_t ipl[Machine::RomSize], font[Machine::RomSize];
 static uint8_t tapeImage[mz2000::Tape::MaxSize];
-alignas(4) static uint8_t frame[Machine::Height][Machine::Width];
+static_assert(Machine::Width == MZ_VIDEO_WIDTH && Machine::Height == MZ_VIDEO_HEIGHT);
+// Same total pixel storage as the old 8-bit single buffer (128000 bytes).
+alignas(4) static uint8_t frames[2][MZ_VIDEO_HEIGHT][MZ_VIDEO_STRIDE];
+static uint8_t renderScratch[MZ_VIDEO_WIDTH];
+static queue_t freeFrames, readyFrames;
+static uint8_t frontFrame = 0; // core 1 only
 static InputReport ps2Report, usbReport;
 static uint8_t usbDev = 0, usbInstance = 0;
 static Machine::Monitor monitor = Machine::Monitor::Green;
@@ -52,14 +60,29 @@ void onPs2(hid_keyboard_report_t* current, hid_keyboard_report_t*) {
 static Ps2Kbd_Mrmltr ps2(pio1, KBD_CLOCK_PIN, onPs2);
 void __not_in_flash_func(videoCore)() {
     graphics_init();
-    graphics_set_buffer(&frame[0][0], Machine::Width, Machine::Height);
     multicore_fifo_push_blocking(1);
     hdmi_dvi_core_loop();
 }
+void messageText(uint8_t slot, unsigned y, uint8_t color, const char* text) {
+    for (unsigned x = 16; *text && x + 8 <= MZ_VIDEO_WIDTH; x += 8, ++text) {
+        const uint8_t* glyph = font_8x8 + static_cast<uint8_t>(*text) * 8;
+        for (unsigned j = 0; j < 8; ++j) {
+            for (unsigned k = 0; k < 8; ++k) {
+                if (glyph[j] & (1u << k)) {
+                    auto& b = frames[slot][y+j][(x+k)/2];
+                    b |= uint8_t(color << (((x+k) & 1u) * 4));
+                }
+            }
+        }
+    }
+}
 void message(const char* line1, const char* line2) {
-    std::memset(frame, 0, sizeof frame);
-    graphics_type(16, 24, 0x3f, line1, std::strlen(line1));
-    graphics_type(16, 40, 0x0c, line2, std::strlen(line2));
+    uint8_t slot;
+    queue_remove_blocking(&freeFrames, &slot);
+    std::memset(frames[slot], 0, sizeof frames[slot]);
+    messageText(slot, 24, 7, line1);
+    messageText(slot, 40, 4, line2);
+    queue_add_blocking(&readyFrames, &slot);
 }
 bool readRom(const char* path, uint8_t* dst) {
     FIL f;
@@ -110,11 +133,14 @@ bool boot() {
     return true;
 }
 void render() {
-    constexpr uint8_t rgb[8] = {0,3,48,51,12,15,60,63};
+    uint8_t slot;
+    // Do not stall emulated time if the previous frame is still pending.
+    if (!queue_try_remove(&freeFrames, &slot)) return;
     for (unsigned y = 0; y < Machine::Height; ++y) {
-        machine.renderLine(y, frame[y], monitor);
-        for (auto& pixel : frame[y]) pixel = rgb[pixel & 7];
+        machine.renderLine(y, renderScratch, monitor);
+        mz_pack_line(frames[slot][y], renderScratch);
     }
+    queue_add_blocking(&readyFrames, &slot);
 }
 bool held(uint8_t key) { return ps2Report.has(key) || usbReport.has(key); }
 void inputTick() {
@@ -138,6 +164,16 @@ void inputTick() {
     }
     mz2000::applyInput(machine, ps2Report, usbReport);
 }
+}
+extern "C" const uint8_t* __not_in_flash_func(mz_video_acquire_frame)(void) {
+    uint8_t next;
+    if (queue_try_remove(&readyFrames, &next)) {
+        const uint8_t previous = frontFrame;
+        frontFrame = next;
+        // All rows from the previous frame have already been encoded.
+        queue_add_blocking(&freeFrames, &previous);
+    }
+    return &frames[frontFrame][0][0];
 }
 // Native USB host: one boot keyboard; merge its state with PS/2.
 extern "C" void tuh_hid_mount_cb(uint8_t dev, uint8_t instance,
@@ -169,6 +205,10 @@ int main() {
     set_sys_clock_khz(CPU_MHZ * 1000u, true);
     ps2.init_gpio();
     tuh_init(BOARD_TUH_RHPORT);
+    queue_init(&freeFrames, sizeof(uint8_t), 1);
+    queue_init(&readyFrames, sizeof(uint8_t), 1);
+    const uint8_t back = 1;
+    queue_add_blocking(&freeFrames, &back);
     multicore_launch_core1(videoCore);
     multicore_fifo_pop_blocking(); // framebuffer initialized by core1
     running = boot();

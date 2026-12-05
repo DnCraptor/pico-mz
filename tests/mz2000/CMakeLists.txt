@@ -19,6 +19,10 @@ target_include_directories(input_test PRIVATE "${MZ_SRC}/..")
 target_link_libraries(input_test PRIVATE mz_machine)
 add_test(NAME input COMMAND input_test)
 
+add_executable(video_test video_test.cpp)
+target_include_directories(video_test PRIVATE "${MZ_SRC}/..")
+add_test(NAME video COMMAND video_test)
+
 option(MZ_CPU_TEST "Build Z80 integration test (requires floooh/chips)" OFF)
 set(MZ_CHIPS_INCLUDE_DIR "" CACHE PATH "Directory containing chips/z80.h as z80.h")
 if(MZ_CPU_TEST)

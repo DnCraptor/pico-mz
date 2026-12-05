@@ -4,16 +4,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Экран, который видит эмулятор. Совпадает с кадровым буфером Вектора:
-// 626 x 288, восьмибитные индексы палитры в упаковке RGB222 из graphics.h.
+// One encoded row is sent twice by libdvi. MZ-2000 uses a 640x200 raster.
 #define TEXTMODE_COLS 80
 #define TEXTMODE_ROWS 30
 
-// Режим VESA DMT 800x600@72. Кадровый буфер выводится с удвоением строк
-// средствами libdvi (DVI_VERTICAL_REPEAT = 2), поэтому кодируется 300 строк,
-// а на экран уходит 600.
+#ifdef MZ_HDMI_640
+#define DVI_FRAME_WIDTH   640
+#define DVI_FRAME_HEIGHT  240
+#else
 #define DVI_FRAME_WIDTH   800
 #define DVI_FRAME_HEIGHT  300
+#endif
 
 static inline void graphics_set_flashmode(bool flash_line, bool flash_frame) {
     (void)flash_line; (void)flash_frame;

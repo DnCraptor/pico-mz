@@ -1,17 +1,8 @@
 // ---------------------------------------------------------------------------
-//  HDMI/DVI для Вектор-06Ц на основе libdvi (PicoDVI).
-//
-//  Режим VESA DMT 800x600 @ 72 Гц: пиксельная 50.0 МГц ровно, битовая 500 МГц,
-//  делитель PIO единичный. Кадровый буфер эмулятора 626 x 288 ложится так:
-//
-//    по вертикали  288 x 2 = 576 в 600, поля по 12 строк
-//    по горизонтали  626 в 800 один к одному, поля по 87 точек
-//
-//  Интерполяции нет ни по одной оси. Удвоение строк делает сама libdvi
-//  (DVI_VERTICAL_REPEAT = 2), поэтому кодируется 300 строк на кадр, а не 600.
-//
-//  Цвет: байты кадрового буфера — это упаковка RGB222 из graphics.h,
-//  то есть индексы 0..63. Таблица символов TMDS строится под них один раз.
+// HDMI/DVI output for MZ-2000, derived from the Korvet/Vector driver.
+// 640x200 -> 640x400 in 640x480 (or 800x600 for A/B testing).
+// The packed BRG front buffer is immutable for the entire encoded frame.
+// Expand to RGB222 only into the private core-1 scanline buffer.
 // ---------------------------------------------------------------------------
 
 #include <string.h>
@@ -19,6 +10,7 @@
 
 #include "graphics.h"
 #include "font8x8.h"
+#include "pico/MzPackedVideo.h"
 
 #include "dvi.h"
 #include "dvi_timing.h"
@@ -32,9 +24,9 @@
 #include "pico/stdlib.h"
 
 #define PICTURE_W 640
-#define PICTURE_H 288
-#define BORDER_X ((DVI_FRAME_WIDTH - PICTURE_W) / 2)    // 80
-#define BORDER_Y ((DVI_FRAME_HEIGHT - PICTURE_H) / 2)   // 6
+#define PICTURE_H 200
+#define BORDER_X ((DVI_FRAME_WIDTH - PICTURE_W) / 2)
+#define BORDER_Y ((DVI_FRAME_HEIGHT - PICTURE_H) / 2)
 
 #define KORVET_PICTURE_W 512
 #define KORVET_PICTURE_H 256
@@ -48,9 +40,7 @@ static struct dvi_inst dvi0;
 
 #define HDMI_AUDIO_INPUT_RATE 50000
 #define HDMI_AUDIO_RATE 48000
-#define HDMI_AUDIO_BUFFER_SIZE 256
 
-static audio_sample_t hdmi_audio_buffer[HDMI_AUDIO_BUFFER_SIZE];
 static volatile bool hdmi_audio_ready = false;
 
 /*
@@ -165,15 +155,16 @@ static int vector_span_width = -1;
 
 // Символы TMDS для 64 цветов: шесть слов на цвет (две полярности x три канала)
 static uint32_t __attribute__((aligned(4))) tmds_palette[64 * 6];
+static uint16_t mz_rgb_pairs[256];
 
 static uint8_t border_color = 0;
 
 #ifdef PICO_RP2040
 #define MENU_TEXT_COLS 80
 #else
-#define MENU_TEXT_COLS 100
+#define MENU_TEXT_COLS (DVI_FRAME_WIDTH / 8)
 #endif
-#define MENU_TEXT_ROWS 37
+#define MENU_TEXT_ROWS (DVI_FRAME_HEIGHT / 8)
 #define MENU_TEXT_CELL_W 8
 #define MENU_TEXT_CELL_H 16
 #define MENU_TEXT_TRANSPARENT_ATTR 0xeeu
@@ -591,7 +582,7 @@ static void __not_in_flash_func(render_menu_text_dvi_line)(
 #else
     const uint8_t* font = font_8x8;
 #endif
-    uint16_t* dst = (uint16_t*)(output + 80);
+    uint16_t* dst = (uint16_t*)(output + (DVI_FRAME_WIDTH - MENU_TEXT_COLS * 8) / 2);
 
     for (unsigned x = 0; x < MENU_TEXT_COLS; ++x) {
         const uint16_t cell = cells[x];
@@ -678,6 +669,8 @@ void __not_in_flash_func(hdmi_dvi_core_loop)(void) {
 
     uint32_t *tmdsbuf = NULL;
     while (true) {
+        // The old front slot is returned only after its last row was encoded.
+        const uint8_t* mz_frame = mz_video_acquire_frame();
         for (int y = 0; y < DVI_FRAME_HEIGHT; ++y) {
 #ifdef PICO_RP2040
             if (y == 0) {
@@ -718,6 +711,25 @@ void __not_in_flash_func(hdmi_dvi_core_loop)(void) {
 #endif
                 queue_add_blocking_u32(
                     &dvi0.q_tmds_valid, &tmdsbuf);
+                continue;
+            }
+
+            if (mz_frame) {
+                const int mz_y = y - BORDER_Y;
+                if (mz_y < 0 || mz_y >= PICTURE_H) {
+                    copy_words(tmdsbuf, blank_tmds, TMDS_WORDS);
+                } else {
+#if DVI_FRAME_WIDTH != MZ_VIDEO_WIDTH
+                    video_fill_u8(line_buf, border_color, sizeof(line_buf));
+#endif
+                    const uint8_t* row = mz_frame + (unsigned)mz_y * MZ_VIDEO_STRIDE;
+                    uint16_t* dst = (uint16_t*)(line_buf + BORDER_X);
+                    for (unsigned x = 0; x < MZ_VIDEO_STRIDE; ++x)
+                        dst[x] = mz_rgb_pairs[row[x]];
+                    tmds_encode_palette_data((const uint32_t*)line_buf,
+                                             tmds_palette, tmdsbuf, DVI_FRAME_WIDTH, 6);
+                }
+                queue_add_blocking_u32(&dvi0.q_tmds_valid, &tmdsbuf);
                 continue;
             }
 
@@ -867,6 +879,8 @@ void graphics_init(void) {
 #endif
     menu_text_build_pair_lut();
     menu_text_clear_for_mode();
+    for (unsigned i = 0; i < 256; ++i)
+        mz_rgb_pairs[i] = mz_rgb222_pair((uint8_t)i);
 
     build_palette(true);
     build_blank_line();
@@ -901,7 +915,11 @@ void graphics_init(void) {
     if (mem_got < DVI_N_TMDS_BUFFERS)
         hdmi_dvi_halt(3);
 
+#ifdef MZ_HDMI_640
+    dvi0.timing = &dvi_timing_640x480p_60hz;
+#else
     dvi0.timing = &dvi_timing_800x600p_60hz;
+#endif
     dvi0.ser_cfg = DVI_DEFAULT_SERIAL_CONFIG;
 #if defined(ZERO2)
     // RP2350-PiZero: разъём HDMI разведён на GPIO 32..38, а PIO по умолчанию
@@ -911,16 +929,8 @@ void graphics_init(void) {
 #endif
     dvi_init(&dvi0, next_striped_spin_lock_num(), next_striped_spin_lock_num());
 
-#if defined(PICO_RP2350)
-    // HDMI audio, как в PICO-BK для 800x600@60. Пиксельная частота
-    // этого режима 40 МГц; N=6144 и CTS=40000 дают ровно 48 кГц.
-    dvi_audio_sample_buffer_set(
-        &dvi0, hdmi_audio_buffer, HDMI_AUDIO_BUFFER_SIZE);
-    dvi_set_audio_freq(&dvi0, HDMI_AUDIO_RATE, 40000, 6144);
-    hdmi_resampler_started = false;
-    hdmi_resampler_phase = 0;
-    hdmi_audio_ready = true;
-#endif
+    // No emulated audio source yet. Keep DVI video-only until audio bring-up;
+    // data islands would add IRQ load and require mode-specific CTS.
     // Как в PICO-BK: приоритет шины ядру 1, иначе обращения ядра 0 к памяти
     // подтормаживают выдачу строк. И явное обнуление полей кадра — dvi_init
     // их не трогает.
