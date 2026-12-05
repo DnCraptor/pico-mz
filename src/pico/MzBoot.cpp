@@ -39,6 +39,7 @@ static Machine::Monitor monitor = Machine::Monitor::Green;
 static bool running = false;
 static bool oldReset = false, oldMonitor = false, oldReload = false;
 static bool showStats = false, oldStatsKey = false;
+static bool oldTapeMonitorKey = false;
 static mz2000::TapeBrowser browser;
 static char mountedTape[mz2000::TapeBrowser::PathCapacity]{};
 static const char* browserStatus = "";
@@ -261,7 +262,8 @@ void drawBrowser() {
     StatsWriter w(page);
     w.text("Page "); w.number(browser.first / mz2000::TapeBrowser::Rows + 1);
     if (browser.more) w.text(" +");
-    w.text("   FAT directory order");
+    w.text("  FAT order  Ctrl+F8 tape audio: ");
+    w.text(machine.tapeMonitor() ? "ON" : "OFF");
     messageText(slot, 24, 7, page);
     for (unsigned i = 0; i < browser.count; ++i) {
         const auto& e = browser.entries[i];
@@ -352,6 +354,9 @@ void inputTick() {
     const bool modeEdge = mode && !oldMonitor;
     const bool statsKey = held(0x42) && (held(0xe0) || held(0xe4)); // Ctrl+F9
     const bool statsEdge = statsKey && !oldStatsKey;
+    const bool tapeMonitorKey = held(0x41) && (held(0xe0) || held(0xe4)); // Ctrl+F8
+    const bool tapeMonitorEdge = tapeMonitorKey && !oldTapeMonitorKey;
+    oldTapeMonitorKey = tapeMonitorKey;
     const uint16_t keys = browserKeys(), edges = keys & ~oldBrowserKeys;
     oldBrowserKeys = keys;
     oldStatsKey = statsKey;
@@ -359,6 +364,13 @@ void inputTick() {
     if (held(0x4c) && (held(0xe0) || held(0xe4)) && (held(0xe2) || held(0xe6))) {
         watchdog_reboot(0, 0, 0);
         while (true) tight_loop_contents();
+    }
+    if (tapeMonitorEdge) {
+        machine.setTapeMonitor(!machine.tapeMonitor());
+        machine.releaseKeys();
+        suppressGuest = true;
+        if (browserOpen) drawBrowser();
+        return;
     }
     if (browserOpen) {
         if (reloadEdge) closeBrowser(false);

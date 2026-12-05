@@ -34,11 +34,13 @@ public:
     bool inserted() const { return inserted_; }
     bool playing() const { return mode_ == Mode::Play; }
     bool atEnd() const { return seg_ == Count; }
+    bool moving() const { return mode_ != Mode::Stop; }
+    bool readData() const { return playing() && !atEnd() && offset_ < high_; }
     uint8_t portB() const {
         if (!inserted_) return 0x38;
         // Present, write protected; end sensor active low.
         return uint8_t(0x10 | (atEnd() ? 0 : 8) |
-                       (playing() && !atEnd() && offset_ < high_ ? 0x40 : 0));
+                       (readData() ? 0x40 : 0));
     }
     void controls(uint8_t old, uint8_t value) {
         lines_ = value;
@@ -61,6 +63,29 @@ public:
             } else {
                 tick();
                 --ticks;
+            }
+        }
+    }
+    // Emit constant RDATA intervals before advancing the tape clock. PLAY
+    // splits at both edges of each pulse; seeking is silent, including the
+    // tick on which a seek ends and automatic playback starts.
+    template<class Sink> void advanceMonitored(unsigned ticks, Sink sink) {
+        while (ticks) {
+            if (mode_ == Mode::Stop) { sink(ticks, false); return; }
+            if (mode_ == Mode::Play) {
+                const bool high = readData();
+                const unsigned remaining = (high ? high_ : duration_) - offset_;
+                const unsigned n = ticks < remaining ? ticks : remaining;
+                sink(n, high);
+                advance(n);
+                ticks -= n;
+            } else {
+                // Preserve the existing seek stepping, but batch silent PCM.
+                unsigned n = 0;
+                do { tick(); ++n; }
+                while (n < ticks && mode_ != Mode::Play && mode_ != Mode::Stop);
+                sink(n, false);
+                ticks -= n;
             }
         }
     }

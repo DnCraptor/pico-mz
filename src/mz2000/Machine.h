@@ -28,6 +28,9 @@ public:
     void write(uint16_t address, uint8_t value);
     uint8_t in(uint16_t port);
     using AudioSink = void (*)(int16_t);
+    // Emulator-side convenience, not a connection on the original MZ-2000.
+    bool tapeMonitor() const { return tapeMonitor_; }
+    void setTapeMonitor(bool enabled) { tapeMonitor_ = enabled; }
     void setAudioSink(AudioSink sink) { audioSink_ = sink; beeper_.reset(); }
     void out(uint16_t port, uint8_t value);
     void key(unsigned row, unsigned bit, bool pressed);
@@ -70,6 +73,7 @@ private:
     Pit8253 pit_;
     Beeper beeper_;
     AudioSink audioSink_ = nullptr;
+    bool tapeMonitor_ = true;
     uint8_t ram_[65536]{};
     uint8_t gram_[3][PlaneSize]{};
     uint8_t text_[2048]{};

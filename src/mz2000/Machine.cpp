@@ -147,12 +147,12 @@ void MZ_HOT(out) Machine::out(uint16_t port, uint8_t v) {
     }
 }
 void MZ_HOT(tick) Machine::tick() {
-    tape_.tick();
-    pit_.tick();
     if (audioSink_) {
         int16_t sample;
-        if (beeper_.tick(speaker(), sample)) audioSink_(sample);
+        if (beeper_.tick(speaker(), sample, tapeMonitor_ && tape_.readData())) audioSink_(sample);
     }
+    tape_.tick();
+    pit_.tick();
     if (++phase_ == FrameTicks) phase_ = 0;
     if (bstTicks_ && --bstTicks_ == 0) {
         iplMode_ = true;
@@ -161,9 +161,16 @@ void MZ_HOT(tick) Machine::tick() {
 }
 void MZ_HOT(advance) Machine::advance(unsigned ticks) {
     if (!ticks) return;
-    tape_.advanceTicks(ticks);
+    if (audioSink_ && tapeMonitor_ && tape_.moving()) {
+        const bool pc2 = speaker();
+        tape_.advanceMonitored(ticks, [this, pc2](unsigned n, bool rdata) {
+            beeper_.advance(n, pc2, audioSink_, rdata);
+        });
+    } else {
+        tape_.advanceTicks(ticks);
+        if (audioSink_) beeper_.advance(ticks, speaker(), audioSink_);
+    }
     pit_.advance(ticks);
-    if (audioSink_) beeper_.advance(ticks, speaker(), audioSink_);
     if (bstTicks_) {
         if (ticks >= bstTicks_) {
             bstTicks_ = 0;

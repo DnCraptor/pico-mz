@@ -47,6 +47,10 @@ add_executable(tape_browser_test tape_browser_test.cpp)
 target_include_directories(tape_browser_test PRIVATE "${MZ_SRC}/..")
 add_test(NAME tape_browser COMMAND tape_browser_test)
 
+add_executable(tape_monitor_test tape_monitor_test.cpp)
+target_link_libraries(tape_monitor_test PRIVATE mz_machine)
+add_test(NAME tape_monitor COMMAND tape_monitor_test)
+
 option(MZ_CPU_TEST "Build Z80 integration test (selected backend)" OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/MzZ80.cmake")
 if(MZ_CPU_TEST)
