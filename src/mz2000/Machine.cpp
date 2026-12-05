@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Machine.h"
 #include <cstring>
+#include "HotCode.h"
 
 namespace mz2000 {
 void Machine::setRoms(const uint8_t* ipl, const uint8_t* font) {
     ipl_ = ipl;
     font_ = font;
+    invalidateVideo();
 }
 void Machine::powerOn() {
     std::memset(ram_, 0, sizeof ram_);
     std::memset(gram_, 0, sizeof gram_);
     std::memset(text_, 0, sizeof text_);
     releaseKeys();
+    invalidateVideo();
     tape_.rewind();
     pit_.reset();
     beeper_.reset();
@@ -20,12 +23,12 @@ void Machine::powerOn() {
     iplMode_ = true;
     reset_ = Reset::None;
 }
-Machine::Window Machine::window(uint16_t a) const {
+Machine::Window MZ_HOT(window) Machine::window(uint16_t a) const {
     if (!(e8_ & 0x80) || a < 0xc000) return Window::Ram;
     if (!(e8_ & 0x40)) return Window::Graphics;
     return a >= 0xd000 && a < 0xe000 ? Window::Text : Window::Ram;
 }
-uint8_t Machine::read(uint16_t a) const {
+uint8_t MZ_HOT(read) Machine::read(uint16_t a) const {
     switch (window(a)) {
     case Window::Text: return text_[a & 0x7ff];
     case Window::Graphics: {
@@ -38,12 +41,25 @@ uint8_t Machine::read(uint16_t a) const {
     if (a >= 0x8000) return ram_[a - 0x8000];
     return a < RomSize && ipl_ ? ipl_[a] : 0xff;
 }
-void Machine::write(uint16_t a, uint8_t v) {
+void MZ_HOT(write) Machine::write(uint16_t a, uint8_t v) {
     switch (window(a)) {
-    case Window::Text: text_[a & 0x7ff] = v; return;
+    case Window::Text: {
+        const unsigned i = a & 0x7ff;
+        if (text_[i] != v) {
+            text_[i] = v;
+            const unsigned y = (i / ((e8_ & 0x20) ? 80u : 40u)) * 8;
+            if (y < Height)
+                for (unsigned j = 0; j < 8; ++j) videoDirty_[y+j] = 3;
+        }
+        return;
+    }
     case Window::Graphics: {
         const unsigned p = f7_ & 3;
-        if (p) gram_[p-1][a & 0x3fff] = v;
+        const unsigned i = a & 0x3fff;
+        if (p && gram_[p-1][i] != v) {
+            gram_[p-1][i] = v;
+            if (i < Height * 80) videoDirty_[i / 80] = 3;
+        }
         return;
     }
     case Window::Ram: break;
@@ -58,7 +74,7 @@ void Machine::key(unsigned row, unsigned bit, bool pressed) {
     else keys_[row] &= uint8_t(~mask);
 }
 void Machine::releaseKeys() { std::memset(keys_, 0, sizeof keys_); }
-uint8_t Machine::keyboard() const {
+uint8_t MZ_HOT(keyboard) Machine::keyboard() const {
     const unsigned row = e8_ & 15;
     if (!(e8_ & 0x10) || row == 15) {
         uint8_t bits = 0;
@@ -67,7 +83,7 @@ uint8_t Machine::keyboard() const {
     }
     return row < 12 ? uint8_t(~keys_[row]) : 0xff;
 }
-uint8_t Machine::in(uint16_t port) {
+uint8_t MZ_HOT(in) Machine::in(uint16_t port) {
     switch (port & 0xff) {
     case 0xe0: return pa_;
     case 0xe1: return uint8_t(tape_.portB() | ((keys_[3] & 0x80) ? 0 : 0x80) | (blanking() ? 1 : 0));
@@ -78,37 +94,42 @@ uint8_t Machine::in(uint16_t port) {
     default: return 0xff;
     }
 }
-void Machine::setPC(uint8_t v) {
+void MZ_HOT(setPC) Machine::setPC(uint8_t v) {
     const uint8_t changed = pc_ ^ v;
     pc_ = v;
+    if (changed & 1) invalidateVideo();
     if (changed & 8) bstTicks_ = (v & 8) ? 0 : CpuHz / 100;
     if ((changed & v & 2) != 0) {
         iplMode_ = false;
         reset_ = Reset::Normal;
     }
 }
-void Machine::out(uint16_t port, uint8_t v) {
+void MZ_HOT(out) Machine::out(uint16_t port, uint8_t v) {
     switch (port & 0xff) {
-    case 0xe0: tape_.controls(pa_, v); pa_ = v; break;
+    case 0xe0:
+        tape_.controls(pa_, v);
+        if ((pa_ ^ v) & 0x10) invalidateVideo();
+        pa_ = v;
+        break;
     case 0xe2: setPC(v); break;
     case 0xe3:
-        if (v & 0x80) { pa_ = 0; setPC(0); }
+        if (v & 0x80) { if (pa_ & 0x10) invalidateVideo(); pa_ = 0; setPC(0); }
         else {
             const uint8_t mask = uint8_t(1u << ((v >> 1) & 7));
             setPC(v & 1 ? uint8_t(pc_ | mask) : uint8_t(pc_ & ~mask));
         }
         break;
     case 0xe4: case 0xe5: case 0xe6: case 0xe7: pit_.write(port & 3, v); break;
-    case 0xe8: e8_ = v; break;
+    case 0xe8: if ((e8_ ^ v) & 0x20) invalidateVideo(); e8_ = v; break;
     case 0xf0: case 0xf1: case 0xf2: case 0xf3: pit_.pulseGates(); break;
-    case 0xf4: f4_ = v; break;
-    case 0xf5: f5_ = v; break;
-    case 0xf6: f6_ = v; break;
+    case 0xf4: if ((f4_ ^ v) & 7) invalidateVideo(); f4_ = v; break;
+    case 0xf5: if ((f5_ ^ v) & 15) invalidateVideo(); f5_ = v; break;
+    case 0xf6: if ((f6_ ^ v) & 15) invalidateVideo(); f6_ = v; break;
     case 0xf7: f7_ = v; break;
     default: break;
     }
 }
-void Machine::tick() {
+void MZ_HOT(tick) Machine::tick() {
     tape_.tick();
     pit_.tick();
     if (audioSink_) {
@@ -121,20 +142,15 @@ void Machine::tick() {
         reset_ = Reset::Ipl;
     }
 }
-bool Machine::blanking() const {
+bool MZ_HOT(blanking) Machine::blanking() const {
     return phase_ >= Height * LineTicks || phase_ % LineTicks >= 165;
 }
-bool Machine::videoWait(uint16_t a) const {
+bool MZ_HOT(videoWait) Machine::videoWait(uint16_t a) const {
     // MZ-2K Player's measured free window, including 18 non-visible lines.
     // At this layer the caller chooses the bus sampling phase.
     if (window(a) == Window::Ram || phase_ >= 218 * LineTicks) return false;
     const unsigned h = phase_ % LineTicks;
     return (h + LineTicks - 165) % LineTicks >= 90;
-}
-Machine::Reset Machine::takeReset() {
-    const auto r = reset_;
-    reset_ = Reset::None;
-    return r;
 }
 void Machine::renderLine(unsigned y, uint8_t* dst, Monitor monitor) const {
     if (!dst) return;
@@ -170,6 +186,78 @@ void Machine::renderLine(unsigned y, uint8_t* dst, Monitor monitor) const {
             } else if (f5_ & 8) *dst++ = c ? c : t ? fg : bg;
             else *dst++ = t ? fg : c ? c : bg;
         }
+    }
+}
+
+void Machine::invalidateVideo() {
+    std::memset(videoDirty_, 3, sizeof videoDirty_);
+}
+
+namespace {
+// SRAM tables: eight one-bit plane pixels expanded to eight nibbles.
+// The text generator has opposite bit order; 40-column glyphs double X.
+struct PackedTables {
+    uint32_t plane[256], text[256], wideText[16];
+    PackedTables() {
+        for (unsigned b = 0; b < 256; ++b) {
+            uint32_t p = 0, t = 0;
+            for (unsigned k = 0; k < 8; ++k) {
+                p |= uint32_t((b >> k) & 1u) << (4*k);
+                t |= uint32_t((b >> (7-k)) & 1u) << (4*k);
+            }
+            plane[b] = p; text[b] = t;
+        }
+        for (unsigned b = 0; b < 16; ++b) {
+            uint32_t t = 0;
+            for (unsigned k = 0; k < 4; ++k)
+                if (b & (8u >> k)) t |= 0x11u << (8*k);
+            wideText[b] = t;
+        }
+    }
+};
+static PackedTables packedTables;
+}
+
+void MZ_HOT(renderPackedLine) Machine::renderPackedLine(unsigned y, uint8_t* dst, Monitor monitor) const {
+    if (!dst) return;
+    const bool green = monitor == Monitor::Green;
+    const bool reverse = !(pa_ & 0x10);
+    const unsigned bg = f4_ & 7, fg = f5_ & 7;
+    if (y >= Height || (!green && reverse) || (pc_ & 1)) {
+        const unsigned c = y >= Height || (!green && reverse) ? 0 : green ? (reverse ? 4 : 0) : bg;
+        std::memset(dst, c * 0x11u, Width / 2);
+        return;
+    }
+    const bool wide = (e8_ & 0x20) != 0;
+    const unsigned cols = wide ? 80 : 40;
+    const uint8_t* text = text_ + (y >> 3) * cols;
+    const unsigned go = y * 80;
+    const unsigned mask = f6_ & 7;
+    const uint32_t bgWord = bg * 0x11111111u, fgWord = fg * 0x11111111u;
+    const uint32_t reverseWord = reverse ? 0x44444444u : 0;
+    uint8_t glyph = 0;
+    // Constant-size memcpy avoids aliasing a byte array as uint32_t.
+    // All platform rows are aligned; compiler can emit a word store.
+#if defined(__GNUC__)
+    dst = static_cast<uint8_t*>(__builtin_assume_aligned(dst, 4));
+#endif
+    for (unsigned i = 0; i < 80; ++i) {
+        if (wide || !(i & 1)) glyph = font_ ? font_[unsigned(*text++) * 8 + (y & 7)] : 0;
+        const uint32_t t = wide ? packedTables.text[glyph] : packedTables.wideText[(i & 1) ? glyph & 15 : glyph >> 4];
+        const unsigned b = mask & 1 ? gram_[0][go+i] : 0;
+        const unsigned r = mask & 2 ? gram_[1][go+i] : 0;
+        const unsigned g = mask & 4 ? gram_[2][go+i] : 0;
+        uint32_t word;
+        if (green) {
+            word = ((t | ((f6_ & 8) ? 0 : packedTables.plane[b | r | g])) << 2) ^ reverseWord;
+        } else {
+            const uint32_t graph = packedTables.plane[b] | (packedTables.plane[r] << 1) | (packedTables.plane[g] << 2);
+            const uint32_t gm = packedTables.plane[b | r | g] * 15u;
+            const uint32_t tm = t * 15u;
+            if (f5_ & 8) word = graph | ((fgWord & tm) & ~gm) | (bgWord & ~(gm | tm));
+            else word = (graph & ~tm) | (fgWord & tm) | (bgWord & ~(gm | tm));
+        }
+        std::memcpy(dst + i * 4, &word, sizeof word);
     }
 }
 }

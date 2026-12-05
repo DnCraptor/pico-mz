@@ -23,6 +23,10 @@ add_executable(video_test video_test.cpp)
 target_include_directories(video_test PRIVATE "${MZ_SRC}/..")
 add_test(NAME video COMMAND video_test)
 
+add_executable(packed_render_test packed_render_test.cpp)
+target_link_libraries(packed_render_test PRIVATE mz_machine)
+add_test(NAME packed_render COMMAND packed_render_test)
+
 add_executable(tmds_test tmds_test.cpp)
 target_include_directories(tmds_test PRIVATE "${MZ_SRC}/..")
 add_test(NAME tmds COMMAND tmds_test)

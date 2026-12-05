@@ -28,7 +28,8 @@ static uint8_t tapeImage[mz2000::Tape::MaxSize];
 static_assert(Machine::Width == MZ_VIDEO_WIDTH && Machine::Height == MZ_VIDEO_HEIGHT);
 // Same total pixel storage as the old 8-bit single buffer (128000 bytes).
 alignas(4) static uint8_t frames[2][MZ_VIDEO_HEIGHT][MZ_VIDEO_STRIDE];
-static uint8_t renderScratch[MZ_VIDEO_WIDTH];
+static bool statsDrawn[2] = {};
+static uint32_t statsRevision = 1, slotStatsRevision[2] = {};
 static queue_t freeFrames, readyFrames;
 static uint8_t frontFrame = 0; // core 1 only
 static InputReport ps2Report, usbReport;
@@ -98,6 +99,8 @@ void messageText(uint8_t slot, unsigned y, uint8_t color, const char* text) {
 void message(const char* line1, const char* line2) {
     uint8_t slot;
     queue_remove_blocking(&freeFrames, &slot);
+    machine.invalidateVideo();
+    statsDrawn[slot] = false;
     std::memset(frames[slot], 0, sizeof frames[slot]);
     messageText(slot, 24, 7, line1);
     messageText(slot, 40, 4, line2);
@@ -156,15 +159,19 @@ void render() {
     // Do not stall emulated time if the previous frame is still pending.
     if (!queue_try_remove(&freeFrames, &slot)) return;
     for (unsigned y = 0; y < Machine::Height; ++y) {
-        machine.renderLine(y, renderScratch, monitor);
-        mz_pack_line(frames[slot][y], renderScratch);
+        if (showStats && y >= 184) continue; // overlay owns these rows
+        const bool dirty = machine.takeVideoDirty(y, slot);
+        if (dirty || (statsDrawn[slot] && y >= 184))
+            machine.renderPackedLine(y, frames[slot][y], monitor);
     }
-    if (showStats) {
+    if (showStats && (!statsDrawn[slot] || slotStatsRevision[slot] != statsRevision)) {
         // Draw only on the unpublished back buffer.
         std::memset(frames[slot][184], 0, 16 * MZ_VIDEO_STRIDE);
         messageText(slot, 184, 7, statsLine1);
         messageText(slot, 192, 7, statsLine2);
     }
+    statsDrawn[slot] = showStats;
+    slotStatsRevision[slot] = statsRevision;
     queue_add_blocking(&readyFrames, &slot);
 }
 bool held(uint8_t key) { return ps2Report.has(key) || usbReport.has(key); }
@@ -183,8 +190,10 @@ void inputTick() {
         }
     }
     if (running && reset && !oldReset) { machine.powerOn(); cpu.reset(); }
-    if (mode && !oldMonitor) monitor = monitor == Machine::Monitor::Green
-        ? Machine::Monitor::Colour : Machine::Monitor::Green;
+    if (mode && !oldMonitor) {
+        monitor = monitor == Machine::Monitor::Green ? Machine::Monitor::Colour : Machine::Monitor::Green;
+        machine.invalidateVideo();
+    }
     oldReload = reload; oldReset = reset; oldMonitor = mode;
     if (held(0x4c) && (held(0xe0) || held(0xe4)) && (held(0xe2) || held(0xe6))) {
         watchdog_reboot(0, 0, 0);
@@ -246,7 +255,7 @@ int main() {
     uint64_t deadline = time_us_64();
     unsigned frameTicks = 0;
     uint64_t statsSince = deadline;
-    uint32_t measuredTicks = 0, maxRenderUs = 0, resyncs = 0;
+    uint32_t measuredTicks = 0, maxRenderUs = 0, cpuUs = 0, renderUs = 0, resyncs = 0;
     uint32_t previousMissing = 0, previousDropped = 0, fill = 0;
     mz_hdmi_audio_stats(&previousMissing, &previousDropped, &fill);
     while (true) {
@@ -256,7 +265,9 @@ int main() {
             while (budget) {
                 const unsigned remain = Machine::FrameTicks - frameTicks;
                 const unsigned n = budget < remain ? budget : remain;
+                const uint64_t cpuStart = time_us_64();
                 cpu.run(n);
+                cpuUs += uint32_t(time_us_64() - cpuStart);
                 measuredTicks += n;
                 budget -= n;
                 frameTicks += n;
@@ -264,6 +275,7 @@ int main() {
                     const uint64_t start = time_us_64();
                     render();
                     const uint32_t us = uint32_t(time_us_64() - start);
+                    renderUs += us;
                     if (us > maxRenderUs) maxRenderUs = us;
                     frameTicks = 0;
                 }
@@ -282,15 +294,18 @@ int main() {
                 a.text("Z80 "); a.number(khz);
                 a.text(" kHz  Render max "); a.number(maxRenderUs);
                 a.text(" us  Resync "); a.number(resyncs);
+                a.text(" CPUms "); a.number(cpuUs / 1000u);
                 StatsWriter b(statsLine2);
                 b.text("PCM missing "); b.number(missing - previousMissing);
                 b.text("  dropped "); b.number(dropped - previousDropped);
                 b.text("  fill "); b.number(fill);
+                b.text(" Renderms "); b.number(renderUs / 1000u);
+                ++statsRevision;
             }
             previousMissing = missing;
             previousDropped = dropped;
             statsSince = now;
-            measuredTicks = maxRenderUs = resyncs = 0;
+            measuredTicks = maxRenderUs = cpuUs = renderUs = resyncs = 0;
             now = time_us_64();
         }
         if (now < deadline) sleep_us(deadline - now);

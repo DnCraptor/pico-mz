@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "HotCode.h"
+// The pinned chips header declares and defines z80_tick but never calls it.
+// Attach the section to both declarations without editing the dependency.
+#define z80_tick(...) MZ_HOT(z80_tick) z80_tick(__VA_ARGS__)
 #define CHIPS_IMPL
 #include "Cpu.h"
+#undef z80_tick
 
 namespace mz2000 {
 void Cpu::reset() {
     pins_ = z80_init(&cpu_);
     stalled_ = false;
 }
-void Cpu::run(unsigned ticks) { while (ticks--) tick(); }
-void Cpu::tick() {
+void MZ_HOT(cpu_run) Cpu::run(unsigned ticks) { while (ticks--) tick(); }
+void MZ_HOT(cpu_tick) Cpu::tick() {
     // Freeze the CPU at an outstanding bus request while the video clock
     // continues. This is a first approximation to hardware WAIT sampling;
     // no repeated I/O writes or read side effects while stalled.
@@ -28,8 +33,10 @@ void Cpu::tick() {
     } else if (pins_ & Z80_WR) {
         const uint8_t v = Z80_GET_DATA(pins_);
         if (memory) machine_.write(addr, v);
-        else machine_.out(addr, v);
+        else {
+            machine_.out(addr, v);
+            if (machine_.takeReset() != Machine::Reset::None) reset();
+        }
     }
-    if (machine_.takeReset() != Machine::Reset::None) reset();
 }
 }

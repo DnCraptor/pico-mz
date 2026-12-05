@@ -31,13 +31,27 @@ public:
     void tick();
     bool blanking() const;
     bool videoWait(uint16_t address) const;
-    Reset takeReset();
+    Reset takeReset() {
+        const auto r = reset_;
+        reset_ = Reset::None;
+        return r;
+    }
     bool speaker() const { return (pc_ & 4) != 0; }
     uint32_t frameTick() const { return phase_; }
     bool iplMode() const { return iplMode_; }
     // Native indexed scanline: B=1, R=2, G=4; green monitor uses 0/4.
     // Call with CPU stopped or serialize access on the platform side.
     void renderLine(unsigned y, uint8_t* dst, Monitor monitor) const;
+    // Native BRG nibbles, low nibble first. dst is 4-byte aligned.
+    void renderPackedLine(unsigned y, uint8_t* dst, Monitor monitor) const;
+    // Each framebuffer slot independently acknowledges changed rows.
+    void invalidateVideo();
+    bool takeVideoDirty(unsigned y, unsigned slot) {
+        const uint8_t bit = uint8_t(1u << slot);
+        const bool dirty = (videoDirty_[y] & bit) != 0;
+        videoDirty_[y] &= uint8_t(~bit);
+        return dirty;
+    }
 private:
     enum class Window : uint8_t { Ram, Text, Graphics };
     Window window(uint16_t address) const;
@@ -51,6 +65,7 @@ private:
     uint8_t gram_[3][PlaneSize]{};
     uint8_t text_[2048]{};
     uint8_t keys_[12]{};
+    uint8_t videoDirty_[Height]{};
     const uint8_t* ipl_ = nullptr;
     const uint8_t* font_ = nullptr;
     uint8_t pa_ = 0xff, pc_ = 0, e8_ = 0, f4_ = 0, f5_ = 7, f6_ = 0, f7_ = 0;
