@@ -15,6 +15,7 @@
 #include "mz2000/Cpu.h"
 #include "MzInput.h"
 #include "MzPackedVideo.h"
+#include "MzTapeBrowser.h"
 #include "font8x8.h"
 
 namespace {
@@ -38,6 +39,11 @@ static Machine::Monitor monitor = Machine::Monitor::Green;
 static bool running = false;
 static bool oldReset = false, oldMonitor = false, oldReload = false;
 static bool showStats = false, oldStatsKey = false;
+static mz2000::TapeBrowser browser;
+static char mountedTape[mz2000::TapeBrowser::PathCapacity]{};
+static const char* browserStatus = "";
+static bool browserOpen = false, suppressGuest = false, restartTiming = false;
+static uint16_t oldBrowserKeys = 0;
 static char statsLine1[78] = "Collecting timing statistics...";
 static char statsLine2[78] = {};
 
@@ -115,23 +121,44 @@ bool readRom(const char* path, uint8_t* dst) {
     f_close(&f);
     return ok;
 }
-// A fixed-name tape for bring-up; no ROM bypass or direct RAM loading.
-// Missing media is valid. A malformed file is reported instead of played.
-bool loadTape() {
+// Validate the header before replacing the live image. Do not allocate a
+// second 64-KiB tape buffer. If the body read fails, eject the partial image.
+enum class TapeLoad { Ok, Missing, Invalid, IoError };
+void ejectTape() {
     machine.tape().eject();
-    FIL f;
-    FRESULT r = f_open(&f, "0:/mz/boot.mzt", FA_READ);
-    if (r == FR_NO_FILE) r = f_open(&f, "0:/mz/boot.mzf", FA_READ);
-    if (r == FR_NO_FILE) return true;
-    if (r != FR_OK) return false;
-    const auto size = f_size(&f);
-    UINT n = 0;
-    const bool ok = size <= sizeof tapeImage &&
-        f_read(&f, tapeImage, static_cast<UINT>(size), &n) == FR_OK &&
-        n == size && machine.tape().insert(tapeImage, n);
-    f_close(&f);
-    return ok;
+    mountedTape[0] = '\0';
 }
+TapeLoad loadTape(const char* path) {
+    FIL f;
+    const FRESULT r = f_open(&f, path, FA_READ);
+    if (r == FR_NO_FILE || r == FR_NO_PATH) return TapeLoad::Missing;
+    if (r != FR_OK) return TapeLoad::IoError;
+    const auto size = f_size(&f);
+    uint8_t header[mz2000::Tape::HeaderSize];
+    UINT n = 0;
+    if (size <= sizeof header || size > sizeof tapeImage) {
+        f_close(&f);
+        return TapeLoad::Invalid;
+    }
+    if (f_read(&f, header, sizeof header, &n) != FR_OK || n != sizeof header) {
+        f_close(&f);
+        return TapeLoad::IoError;
+    }
+    const unsigned body = unsigned(header[0x12]) | (unsigned(header[0x13]) << 8);
+    if (!body || size != sizeof header + body) {
+        f_close(&f);
+        return TapeLoad::Invalid;
+    }
+    ejectTape();
+    std::memcpy(tapeImage, header, sizeof header);
+    const bool readOK = f_read(&f, tapeImage + sizeof header, body, &n) == FR_OK && n == body;
+    const bool closeOK = f_close(&f) == FR_OK;
+    if (!readOK || !closeOK) return TapeLoad::IoError;
+    if (!machine.tape().insert(tapeImage, size)) return TapeLoad::Invalid;
+    std::strcpy(mountedTape, path); // all callers use bounded paths or literals
+    return TapeLoad::Ok;
+}
+void openBrowser(const char* status = "");
 bool boot() {
     if (f_mount(&fs, "0:", 1) != FR_OK) {
         message("MZ-2000: SD mount failed", "Insert SD and press F10 to retry");
@@ -145,13 +172,15 @@ bool boot() {
         message("MZ-2000: missing or invalid CGROM", "Need /mz/cgrom.rom (2048 bytes), then F10");
         return false;
     }
-    if (!loadTape()) {
-        message("MZ-2000: invalid tape", "Check /mz/boot.mzt or boot.mzf, then F10");
-        return false;
-    }
+    ejectTape();
+    TapeLoad result = loadTape("0:/mz/boot.mzt");
+    if (result == TapeLoad::Missing) result = loadTape("0:/mz/boot.mzf");
     machine.setRoms(ipl, font);
     machine.powerOn();
     cpu.reset();
+    restartTiming = true;
+    if (result == TapeLoad::Invalid || result == TapeLoad::IoError)
+        openBrowser("Default tape invalid/unreadable; choose another or Esc");
     return true;
 }
 void render() {
@@ -174,30 +203,185 @@ void render() {
     slotStatsRevision[slot] = statsRevision;
     queue_add_blocking(&readyFrames, &slot);
 }
+// FatFs is used only on core 0, including directory scans. A page needs
+// about 4.4 KiB, independent of the number of files on the card.
+bool readBrowserPage() {
+    DIR dir;
+    FILINFO info;
+    static_assert(sizeof info.fname <= mz2000::TapeBrowser::NameCapacity);
+    for (;;) {
+        browser.beginScan();
+        FRESULT r = f_opendir(&dir, browser.path);
+        if (r != FR_OK) { browser.endScan(); return false; }
+        while ((r = f_readdir(&dir, &info)) == FR_OK && info.fname[0]) {
+            if (info.fattrib & (AM_HID | AM_SYS)) continue;
+            if (!browser.offer(info.fname, (info.fattrib & AM_DIR) != 0)) break;
+        }
+        const FRESULT closeResult = f_closedir(&dir);
+        if (r != FR_OK || closeResult != FR_OK) {
+            browser.beginScan(); browser.endScan(); return false;
+        }
+        // A removed file/card can leave a later page empty.
+        if (!browser.count && browser.first) { browser.first = browser.selected = 0; continue; }
+        browser.endScan();
+        return true;
+    }
+}
+// The font is an ASCII UI font. Keep the full OEM name for FatFs; render
+// unsupported characters as '?' without changing the path used for opening.
+void browserText(uint8_t slot, unsigned y, uint8_t color, const char* prefix, const char* name) {
+    char line[79];
+    StatsWriter w(line);
+    w.text(prefix);
+    size_t room = sizeof line - 1 - std::strlen(line), len = std::strlen(name);
+    if (len > room && room >= 3) {
+        // Retain the end of a long filename/path, including its extension.
+        const size_t head = (room - 3) / 2;
+        for (size_t i = 0; i < head; ++i) {
+            unsigned char c = name[i]; w.put(c >= 32 && c <= 126 ? char(c) : '?');
+        }
+        w.text("...");
+        name += len - (room - 3 - head);
+    }
+    for (; *name; ++name) {
+        unsigned char c = *name; w.put(c >= 32 && c <= 126 ? char(c) : '?');
+    }
+    messageText(slot, y, color, line);
+}
+void drawBrowser() {
+    uint8_t slot;
+    // UI is paused; waiting for one free slot cannot stall guest time.
+    queue_remove_blocking(&freeFrames, &slot);
+    statsDrawn[slot] = false;
+    std::memset(frames[slot], 0, sizeof frames[slot]);
+    messageText(slot, 0, 7, "MZ-2000  /  CASSETTE BROWSER");
+    browserText(slot, 8, 7, "Dir: ", browser.path + 2);
+    browserText(slot, 16, 6, "Tape: ", mountedTape[0] ? mountedTape + 2 : "(empty)");
+    char page[79];
+    StatsWriter w(page);
+    w.text("Page "); w.number(browser.first / mz2000::TapeBrowser::Rows + 1);
+    if (browser.more) w.text(" +");
+    w.text("   FAT directory order");
+    messageText(slot, 24, 7, page);
+    for (unsigned i = 0; i < browser.count; ++i) {
+        const auto& e = browser.entries[i];
+        const bool selected = i == browser.selected;
+        browserText(slot, 32 + i * 8, selected ? 6 : e.directory ? 5 : 7,
+            selected ? (e.directory ? "> [D] " : ">     ") : (e.directory ? "  [D] " : "      "), e.name);
+    }
+    if (!browser.count) messageText(slot, 32, 7, "(no matching entries)");
+    browserText(slot, 168, 6, "", browserStatus);
+    messageText(slot, 176, 7, "Up/Down PgUp/PgDn  Backspace: parent  R: refresh");
+    messageText(slot, 184, 7, "Enter: boot/open dir  Shift+Enter: insert only  E: eject");
+    messageText(slot, 192, 7, "Esc/F10: return without reset");
+    queue_add_blocking(&readyFrames, &slot);
+}
+void openBrowser(const char* status) {
+    browserOpen = true;
+    machine.releaseKeys();
+    browserStatus = readBrowserPage() ? status : "Cannot read directory; R to retry or Backspace";
+    drawBrowser();
+}
+void closeBrowser(bool reset) {
+    if (reset) { machine.powerOn(); cpu.reset(); restartTiming = true; }
+    browserOpen = false;
+    suppressGuest = true;
+    machine.releaseKeys();
+    // Both slots may have held a menu; restore all guest rows on reuse.
+    machine.invalidateVideo();
+    render();
+}
 bool held(uint8_t key) { return ps2Report.has(key) || usbReport.has(key); }
+bool anyGuestKey() {
+    if (ps2Report.modifiers || usbReport.modifiers) return true;
+    for (auto k : ps2Report.keys) if (k) return true;
+    for (auto k : usbReport.keys) if (k) return true;
+    return false;
+}
+enum BrowserKey : uint16_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
+    Enter=32, Escape=64, Eject=128, Refresh=256 };
+uint16_t browserKeys() {
+    return (held(0x52) ? Up : 0) | (held(0x51) ? Down : 0) |
+        (held(0x4b) ? PgUp : 0) | (held(0x4e) ? PgDown : 0) |
+        (held(0x2a) || held(0x50) ? Parent : 0) |
+        (held(0x28) || held(0x58) ? Enter : 0) | (held(0x29) ? Escape : 0) |
+        (held(0x08) ? Eject : 0) | (held(0x15) ? Refresh : 0);
+}
+void handleBrowser(uint16_t edges) {
+    if (!edges) return;
+    if (edges & Escape) { closeBrowser(false); return; }
+    browserStatus = "";
+    bool scan = false;
+    if (edges & Parent) scan = browser.parent();
+    else if (edges & Refresh) scan = true;
+    else if (edges & Eject) { ejectTape(); closeBrowser(false); return; }
+    else if (edges & PgUp) scan = browser.prevPage();
+    else if (edges & PgDown) scan = browser.nextPage();
+    else if (edges & Up) {
+        if (browser.selected) --browser.selected;
+        else if (browser.prevPage()) { scan = true; browser.selected = mz2000::TapeBrowser::Rows - 1; }
+    } else if (edges & Down) {
+        if (browser.selected + 1 < browser.count) ++browser.selected;
+        else scan = browser.nextPage();
+    } else if ((edges & Enter) && browser.count) {
+        const auto& e = browser.entries[browser.selected];
+        if (e.directory) {
+            scan = browser.enter(e.name);
+            if (!scan) browserStatus = "Directory path too long";
+        } else {
+            char path[mz2000::TapeBrowser::PathCapacity];
+            if (!browser.join(path, e.name)) browserStatus = "File path too long";
+            else {
+                switch (loadTape(path)) {
+                case TapeLoad::Ok: closeBrowser(!(held(0xe1) || held(0xe5))); return;
+                case TapeLoad::Missing: browserStatus = "File disappeared; R to refresh"; break;
+                case TapeLoad::Invalid: browserStatus = "Invalid or unsupported single-block MZT/MZF"; break;
+                case TapeLoad::IoError: browserStatus = "SD read failed; inspect Tape above"; break;
+                }
+            }
+        }
+    }
+    if (scan && !readBrowserPage()) browserStatus = "Cannot read directory; R to retry or Backspace";
+    drawBrowser();
+}
 void inputTick() {
     tuh_task();
     ps2.tick();
     const bool reload = held(0x43), reset = held(0x44), mode = held(0x45);
+    const bool reloadEdge = reload && !oldReload, resetEdge = reset && !oldReset;
+    const bool modeEdge = mode && !oldMonitor;
     const bool statsKey = held(0x42) && (held(0xe0) || held(0xe4)); // Ctrl+F9
-    if (statsKey && !oldStatsKey) showStats = !showStats;
+    const bool statsEdge = statsKey && !oldStatsKey;
+    const uint16_t keys = browserKeys(), edges = keys & ~oldBrowserKeys;
+    oldBrowserKeys = keys;
     oldStatsKey = statsKey;
-    if (reload && !oldReload) {
-        if (!running) running = boot();
-        else if (!loadTape()) {
-            message("MZ-2000: invalid tape", "Check /mz/boot.mzt or boot.mzf, then F10");
-            running = false;
-        }
-    }
-    if (running && reset && !oldReset) { machine.powerOn(); cpu.reset(); }
-    if (mode && !oldMonitor) {
-        monitor = monitor == Machine::Monitor::Green ? Machine::Monitor::Colour : Machine::Monitor::Green;
-        machine.invalidateVideo();
-    }
     oldReload = reload; oldReset = reset; oldMonitor = mode;
     if (held(0x4c) && (held(0xe0) || held(0xe4)) && (held(0xe2) || held(0xe6))) {
         watchdog_reboot(0, 0, 0);
         while (true) tight_loop_contents();
+    }
+    if (browserOpen) {
+        if (reloadEdge) closeBrowser(false);
+        else handleBrowser(edges);
+        return;
+    }
+    if (reloadEdge) {
+        if (!running) running = boot();
+        else openBrowser();
+        machine.releaseKeys();
+        suppressGuest = true;
+        return;
+    }
+    if (statsEdge) showStats = !showStats;
+    if (running && resetEdge) { machine.powerOn(); cpu.reset(); restartTiming = true; }
+    if (modeEdge) {
+        monitor = monitor == Machine::Monitor::Green ? Machine::Monitor::Colour : Machine::Monitor::Green;
+        machine.invalidateVideo();
+    }
+    if (suppressGuest) {
+        machine.releaseKeys();
+        if (!anyGuestKey()) suppressGuest = false;
+        return;
     }
     mz2000::applyInput(machine, ps2Report, usbReport);
 }
@@ -258,8 +442,19 @@ int main() {
     uint32_t measuredTicks = 0, maxRenderUs = 0, cpuUs = 0, renderUs = 0, resyncs = 0;
     uint32_t previousMissing = 0, previousDropped = 0, fill = 0;
     mz_hdmi_audio_stats(&previousMissing, &previousDropped, &fill);
+    bool wasBrowser = browserOpen;
     while (true) {
         inputTick();
+        // Menu time is not emulated time. HDMI will output silence when the
+        // old ring contents drain; pause intervals are excluded from stats.
+        if (browserOpen || wasBrowser || restartTiming) {
+            deadline = statsSince = time_us_64();
+            measuredTicks = maxRenderUs = cpuUs = renderUs = resyncs = 0;
+            mz_hdmi_audio_stats(&previousMissing, &previousDropped, &fill);
+            if (restartTiming) { frameTicks = 0; restartTiming = false; }
+        }
+        wasBrowser = browserOpen;
+        if (browserOpen) { sleep_ms(1); continue; }
         if (running) {
             unsigned budget = Machine::CpuHz / 1000;
             while (budget) {
