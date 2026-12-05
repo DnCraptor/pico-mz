@@ -91,6 +91,32 @@ Pico SDK 2.2.0, ARM GCC, CMake и Ninja. Используйте окружени
 или инструменты расширения Raspberry Pi Pico для VS Code. Не используйте
 Visual Studio/MSBuild как генератор для прошивки.
 
+### Windows / Git Bash (Pico VS Code SDK)
+
+При запуске из обычного Git Bash инструменты расширения могут отсутствовать
+в PATH. Для стандартной установки Pico SDK в профиле Windows:
+
+```sh
+sdk_home="$(cygpath -m "$USERPROFILE")/.pico-sdk"
+sdk_posix="$(cygpath -u "$USERPROFILE")/.pico-sdk"
+export PATH="$sdk_posix/ninja/v1.12.1:$sdk_posix/toolchain/14_2_Rel1/bin:$PATH"
+
+cmake -G Ninja -S . -B build-mz-p2 \
+  -DCMAKE_MAKE_PROGRAM="$sdk_home/ninja/v1.12.1/ninja.exe" \
+  -DPICO_BOARD=murmulator2 \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build-mz-p2 --parallel
+```
+
+Пути соответствуют версиям инструментов, использованным для сборки с
+Pico SDK 2.2.0. При другой установленной версии Ninja укажите её каталог.
+Если предыдущая конфигурация завершилась ошибкой выбора генератора или
+Ninja, добавьте `--fresh` к первой команде CMake (CMake 3.24 и новее).
+
+### Linux / готовое окружение Pico SDK
+
+Когда Ninja и ARM GCC уже доступны через PATH, достаточно:
+
 ```sh
 cmake -G Ninja -S . -B build-mz-p2 \
   -DPICO_BOARD=murmulator2 \
