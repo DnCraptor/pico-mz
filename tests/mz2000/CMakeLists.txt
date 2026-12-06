@@ -59,6 +59,10 @@ add_executable(direct_tape_test direct_tape_test.cpp)
 target_link_libraries(direct_tape_test PRIVATE mz_machine)
 add_test(NAME direct_tape COMMAND direct_tape_test)
 
+add_executable(tape_record_test tape_record_test.cpp)
+target_link_libraries(tape_record_test PRIVATE mz_machine)
+add_test(NAME tape_record COMMAND tape_record_test)
+
 add_executable(apss_test apss_test.cpp)
 target_link_libraries(apss_test PRIVATE mz_machine)
 add_test(NAME apss COMMAND apss_test)

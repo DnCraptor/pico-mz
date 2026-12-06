@@ -6,7 +6,7 @@
 
 namespace mz2000 {
 // Deliberately bounded ASCII filename input, independent of the guest keyboard.
-// A stem or a name ending in .d88 is accepted; no paths or FAT aliases typed
+// A stem or a name ending in .d88/.mzt is accepted; no paths or FAT aliases typed
 // by the user can escape the current directory.
 struct NewDiskName {
     static constexpr unsigned MaxStem = 48, Capacity = MaxStem + 5;
@@ -27,16 +27,16 @@ struct NewDiskName {
         if (!c || length == Capacity-1) return false;
         text[length++]=c; text[length]='\0'; return true;
     }
-    bool filename(char (&dst)[Capacity]) const {
+    bool filename(char (&dst)[Capacity], bool tape=false) const {
         const char* dot=std::strchr(text,'.');
         const unsigned n=dot?unsigned(dot-text):length;
         if (!n || n>MaxStem) return false;
-        if (dot && std::strcmp(dot,".d88") && std::strcmp(dot,".D88")) return false;
+        if (dot && std::strcmp(dot,tape?".mzt":".d88") && std::strcmp(dot,tape?".MZT":".D88")) return false;
         for (unsigned i=0;i<n;++i) {
             const char c=text[i];
             if (!((c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') || c=='-' || c=='_')) return false;
         }
-        std::memcpy(dst,text,n); std::memcpy(dst+n,".d88",5);
+        std::memcpy(dst,text,n); std::memcpy(dst+n,tape?".mzt":".d88",5);
         return true;
     }
 };
@@ -48,6 +48,20 @@ struct NewDiskName {
 enum class CreateDisk { Ok, Exists, IoError, Partial };
 enum class OpenNewDisk { Ok, Exists, IoError };
 enum class NewDiskLayout { Blank, DiskBasic };
+// Shared exclusive-create transaction for D88 generation and RAM tape export.
+// A failed write never removes a pre-existing file or an open file.
+template<class File,class Writer> CreateDisk createMedia(File& file,const char* path,Writer writer) {
+    const auto opened=file.openNew(path);
+    if (opened==OpenNewDisk::Exists) return CreateDisk::Exists;
+    if (opened!=OpenNewDisk::Ok) return CreateDisk::IoError;
+    const bool written=writer(file);
+    const bool synced=written && file.sync();
+    const bool closed=file.close();
+    if (synced && closed) return CreateDisk::Ok;
+    if (closed && file.remove(path)) return CreateDisk::IoError;
+    return CreateDisk::Partial;
+}
+
 
 struct BlankD88 {
     static constexpr unsigned Tracks=D88::RawTracks, Sectors=D88::RawSectors;
@@ -105,15 +119,9 @@ struct BlankD88 {
     // failures. Never remove a pre-existing file or an open file on error.
     template<class File> static CreateDisk create(File& file,const char* path,const char* name,
                                                   NewDiskLayout layout=NewDiskLayout::Blank) {
-        const auto opened=file.openNew(path);
-        if (opened==OpenNewDisk::Exists) return CreateDisk::Exists;
-        if (opened!=OpenNewDisk::Ok) return CreateDisk::IoError;
-        const bool written=generate(name,[&](const uint8_t* p,unsigned n){return file.write(p,n);},layout);
-        const bool synced=written && file.sync();
-        const bool closed=file.close();
-        if (synced && closed) return CreateDisk::Ok;
-        if (closed && file.remove(path)) return CreateDisk::IoError;
-        return CreateDisk::Partial;
+        return createMedia(file,path,[&](File& opened) {
+            return generate(name,[&](const uint8_t* p,unsigned n){return opened.write(p,n);},layout);
+        });
     }
 };
 }

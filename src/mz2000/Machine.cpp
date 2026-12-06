@@ -151,6 +151,7 @@ uint8_t MZ_HOT(in) Machine::in(uint16_t port) {
 void MZ_HOT(setPC) Machine::setPC(uint8_t v) {
     const uint8_t changed = pc_ ^ v;
     pc_ = v;
+    tape_.setPC(v);
     if (changed & 1) invalidateVideo();
     if (changed & 8) bstTicks_ = (v & 8) ? 0 : CpuHz / 100;
     if ((changed & v & 2) != 0) {

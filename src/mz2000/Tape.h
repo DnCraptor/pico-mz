@@ -2,10 +2,11 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include "TapeRecorder.h"
 
 namespace mz2000 {
-// Read-only multi-record MZT/MZF cassette. All positions are in emulated
-// Z80 T-states, not host time. No pre-expanded pulse buffer is required.
+// Multi-record MZT/MZF cassette. SD images are RO; RAM media are append-only.
+// All positions are in emulated Z80 T-states; no pre-expanded pulse buffer.
 // Pulse format: nezipop/mzplayer js/tape.js, see stage1 MIT notice.
 class Tape {
 public:
@@ -30,12 +31,12 @@ public:
         program = {size, uint16_t(load), uint16_t(entry)};
         return true;
     }
-    const uint8_t* firstHeader() const { return inserted_ ? image_ : nullptr; }
+    const uint8_t* firstHeader() const { return count_ ? image_ : nullptr; }
     // The first file was consumed by direct loading. Stop at the beginning
     // of its trailing gap (or EOT for a single-file tape), not at its leader.
     void consumeFirstRecord() {
         rewind();
-        if (!inserted_) return;
+        if (!count_) return;
         seg_ = count_ > 1 ? DataSegments : End;
         if (!atEnd()) cachePulse();
     }
@@ -54,29 +55,56 @@ public:
             pos += HeaderSize + body;
         }
         image_ = data;
+        imageSize_ = unsigned(size);
         count_ = count;
         inserted_ = true;
         rewind();
         return true;
     }
+    // A new RAM cassette uses the same storage as the read-only image.
+    bool blank(uint8_t* data, unsigned capacity) {
+        if (!data || capacity < HeaderSize+1 || capacity > MaxSize) return false;
+        eject(); image_ = data; writableImage_ = data; capacity_ = capacity;
+        inserted_ = true; rewind(); return true;
+    }
+    bool ramCassette() const { return writableImage_ != nullptr; }
+    bool recording() const { return recording_; }
+    bool dirty() const { return dirty_; }
+    const uint8_t* data() const { return image_; }
+    unsigned size() const { return imageSize_; }
+    void markSaved() { dirty_ = false; }
+    TapeRecorder::Result recordResult() const { return recordResult_; }
+    // 8255 port C: REC active low, WDATA on bit 7, including BSR writes.
+    void setPC(uint8_t value) {
+        recArmed_ = !(value & 0x40);
+        wdata_ = (value & 0x80) != 0;
+        if (recording_) {
+            recorder_.write(wdata_);
+            if (!recArmed_) stopRecording();
+        }
+    }
     void eject() {
         inserted_ = false; image_ = nullptr; count_ = record_ = 0;
+        writableImage_=nullptr; capacity_=imageSize_=0; dirty_=recording_=recArmed_=wdata_=false;
+        recordResult_=TapeRecorder::Result::Idle;
         mode_ = Mode::Stop; seg_ = End; offset_ = index_ = 0; apssPending_ = 0;
     }
     void rewind() {
+        if (recording_) { recording_=false; recordResult_=TapeRecorder::Result::Invalid; }
+        recArmed_=wdata_=false;
         lines_ = 0xff;
         apssPending_ = 0;
         mode_ = Mode::Stop;
         record_ = 0;
-        seg_ = inserted_ ? 0 : End;
+        seg_ = count_ ? 0 : End;
         index_ = offset_ = 0;
-        if (inserted_) { loadRecord(0); cachePulse(); }
+        if (count_) { loadRecord(0); cachePulse(); }
     }
     unsigned recordCount() const { return count_; }
     bool inserted() const { return inserted_; }
     bool playing() const { return mode_ == Mode::Play; }
     bool atEnd() const { return seg_ == End; }
-    bool moving() const { return mode_ != Mode::Stop; }
+    bool moving() const { return recording_ || mode_ != Mode::Stop; }
     // APSS-P engages the head during winding. The guest, not the deck,
     // detects the gap through PB6 and issues STOP (MZ-1Z001 at 04B1h).
     bool readData() const {
@@ -87,8 +115,10 @@ public:
     bool monitorData() const { return playing() && !atEnd() && offset_ < high_; }
     uint8_t portB() const {
         if (!inserted_) return 0x38;
-        // Present, write protected; end sensor active low.
-        return uint8_t(0x10 | (atEnd() ? 0 : 8) |
+        // RAM media permit append only at EOT. A blank/appendable tape has
+        // more physical tape left even though there are no more MZT records.
+        const bool appendable = ramCassette() && atEnd() && capacity_-imageSize_ >= HeaderSize+1;
+        return uint8_t((appendable ? 0 : 0x10) | ((!atEnd() || appendable) ? 8 : 0) |
                        (readData() ? 0x40 : 0));
     }
     void controls(uint8_t old, uint8_t value) {
@@ -103,15 +133,23 @@ public:
         const uint8_t rose = uint8_t(~old & value);
         const uint8_t search = apssPending_ & rose;
         apssPending_ &= uint8_t(~rose);
-        if (rose & 8) { apssPending_ = 0; mode_ = Mode::Stop; return; }
+        if (rose & 8) { stopRecording(); apssPending_ = 0; mode_ = Mode::Stop; return; }
+        if (recording_ && (rose & 3)) stopRecording();
         if (rose & 1) startRewind((search & 1) != 0);
         else if (rose & 2) mode_ = atEnd() ? Mode::Stop :
             (search & 2) ? Mode::SearchForward : Mode::Forward;
-        if (rose & 4) mode_ = atEnd() ? Mode::Stop : Mode::Play;
+        if (rose & 4) {
+            if (recording_) return;
+            if (recArmed_ && ramCassette() && atEnd()) {
+                recorder_.begin(writableImage_+imageSize_,capacity_-imageSize_,wdata_);
+                recording_=true; recordResult_=TapeRecorder::Result::Active; mode_=Mode::Stop;
+            } else mode_ = atEnd() ? Mode::Stop : Mode::Play;
+        }
     }
     // Advance a constant-control interval. PLAY skips directly to pulse
     // boundaries; retain the existing exact single-step behavior for seeks.
     void advanceTicks(unsigned ticks) {
+        if (recording_) { recorder_.advance(ticks); return; }
         while (ticks && mode_ != Mode::Stop) {
             if (mode_ == Mode::Play) {
                 const unsigned remaining = duration_ - offset_;
@@ -128,6 +166,7 @@ public:
     // PLAY splits at both edges of each pulse; seeking is silent, including the
     // tick on which a seek ends and automatic playback starts.
     template<class Sink> void advanceMonitored(unsigned ticks, Sink sink) {
+        if (recording_) { recorder_.advance(ticks); sink(ticks,false); return; }
         while (ticks) {
             if (mode_ == Mode::Stop) { sink(ticks, false); return; }
             if (mode_ == Mode::Play) {
@@ -148,6 +187,7 @@ public:
         }
     }
     void tick() {
+        if (recording_) { recorder_.advance(1); return; }
         switch (mode_) {
         case Mode::Stop: return;
         case Mode::Play: advance(1); return;
@@ -172,6 +212,21 @@ private:
     Segment segments_[End]{};
     const uint8_t* image_ = nullptr;
     unsigned count_ = 0, record_ = 0;
+    unsigned imageSize_ = 0, capacity_ = 0;
+    uint8_t* writableImage_ = nullptr;
+    TapeRecorder recorder_;
+    TapeRecorder::Result recordResult_ = TapeRecorder::Result::Idle;
+    bool dirty_=false, recording_=false, recArmed_=false, wdata_=false;
+    void stopRecording() {
+        if (!recording_) return;
+        recording_=false;
+        recordResult_=recorder_.finish();
+        if (recordResult_ != TapeRecorder::Result::Complete) return;
+        const uint8_t* p=image_+imageSize_;
+        records_[count_++]={imageSize_,checksum(p,HeaderSize),checksum(p+HeaderSize,bodySize(p))};
+        imageSize_+=recorder_.size();
+        loadRecord(count_-1); seg_=End; index_=offset_=0; dirty_=true;
+    }
     unsigned segmentCount() const { return record_ + 1 < count_ ? End : DataSegments; }
     bool atStart() const { return !record_ && !seg_ && !index_ && !offset_; }
     Mode mode_ = Mode::Stop;
@@ -222,6 +277,7 @@ private:
         duration_ = bit ? 2662 : 1327;
     }
     void startRewind(bool search = false) {
+        if (!count_) { mode_=Mode::Stop; return; }
         if (atStart()) {
             mode_ = (lines_ & 0x40) ? Mode::Stop : Mode::Play;
         } else mode_ = search ? Mode::SearchRewind : Mode::Rewind;

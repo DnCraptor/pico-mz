@@ -51,8 +51,8 @@ static bool diskFileOpen[DriveCount]{};
 static unsigned selectedDrive = 0;
 static const char* browserStatus = "";
 static bool browserOpen = false, suppressGuest = false, restartTiming = false;
-static uint16_t oldBrowserKeys = 0;
-static bool newDiskOpen = false, deleteOpen = false;
+static uint32_t oldBrowserKeys = 0;
+static bool newDiskOpen = false, deleteOpen = false, exportTapeOpen = false;
 static mz2000::NewDiskName newDiskName;
 static mz2000::NewDiskLayout newDiskLayout=mz2000::NewDiskLayout::Blank;
 static InputReport oldNamePs2, oldNameUsb;
@@ -136,13 +136,14 @@ bool readRom(const char* path, uint8_t* dst) {
 }
 // Validate all record headers before replacing the live image. No second
 // image buffer; a failed full read after validation leaves the deck empty.
-enum class TapeLoad { Ok, Missing, Invalid, IoError, Duplicate, ReadOnly, NotExecutable };
+enum class TapeLoad { Ok, Missing, Invalid, IoError, Duplicate, ReadOnly, NotExecutable, UnsavedTape };
 void ejectTape() {
     machine.tape().eject();
     mountedTape[0] = '\0';
     mountedTapeId = {};
 }
 TapeLoad loadTape(const char* path, bool direct = false) {
+    if (machine.tape().dirty() || machine.tape().recording()) return TapeLoad::UnsavedTape;
     FIL f;
     const FRESULT r = f_open(&f, path, FA_READ);
     if (r == FR_NO_FILE || r == FR_NO_PATH) return TapeLoad::Missing;
@@ -262,11 +263,20 @@ struct NewDiskFile {
     bool close() { return f_close(&f)==FR_OK; }
     bool remove(const char* path) { return f_unlink(path)==FR_OK; }
 };
-CreateDisk createNewDisk(const char* path,const char* name) {
+NewDiskFile& newMediaFile() {
     // Keep FatFs' sector buffer off the core-0 stack (the generator and
     // filename/path already use stack). Only the paused browser uses this.
     static NewDiskFile file{};
-    return mz2000::BlankD88::create(file,path,name,newDiskLayout);
+    return file;
+}
+CreateDisk createNewDisk(const char* path,const char* name) {
+    return mz2000::BlankD88::create(newMediaFile(),path,name,newDiskLayout);
+}
+CreateDisk exportTape(const char* path) {
+    const auto& tape=machine.tape();
+    return mz2000::createMedia(newMediaFile(),path,[&](NewDiskFile& file) {
+        return file.write(tape.data(),tape.size());
+    });
 }
 // FF_FS_LOCK=0 in this port, so f_unlink alone cannot protect open disks.
 // A cached tape has no open FIL, but its FAT identity is retained on insert.
@@ -432,7 +442,17 @@ void drawBrowser() {
     statsDrawn[slot] = false;
     std::memset(frames[slot], 0, sizeof frames[slot]);
     browserText(slot, 8, 7, "Dir: ", browser.path + 2);
-    browserText(slot, 16, 6, "Tape: ", mountedTape[0] ? mountedTape + 2 : "(empty)");
+    const auto& tape=machine.tape();
+    if (tape.ramCassette()) {
+        char line[79]; StatsWriter tw(line);
+        tw.text("Tape RAM: "); tw.number(tape.recordCount()); tw.text(" records / ");
+        tw.number(tape.size()); tw.text(" bytes");
+        if (tape.recording()) tw.text(" [REC]");
+        if (tape.dirty()) tw.text(" [UNSAVED]");
+        if (tape.recordResult()==mz2000::TapeRecorder::Result::Invalid) tw.text(" [REC ERROR]");
+        if (tape.recordResult()==mz2000::TapeRecorder::Result::Full) tw.text(" [FULL]");
+        messageText(slot,16,6,line);
+    } else browserText(slot, 16, 6, "Tape RO: ", mountedTape[0] ? mountedTape + 2 : "(empty)");
     char page[79];
     StatsWriter w(page);
     w.text("MZ-2000 MEDIA  Page "); w.number(browser.first / mz2000::TapeBrowser::Rows + 1);
@@ -456,7 +476,7 @@ void drawBrowser() {
     }
     if (!browser.count) messageText(slot, 56, 7, "(no matching entries)");
     browserText(slot, 168, 6, "", browserStatus);
-    messageText(slot, 176, 7, "Up/Down PgUp/PgDn  Backspace: parent  R: refresh");
+    messageText(slot, 176, 7, "Up/Down PgUp/PgDn Backspace: parent R: refresh B: blank tape S: export");
     messageText(slot, 184, 7, "Enter: insert/run DAT  Alt+Enter: run MZT/MZF  Shift: reset  Ctrl: RW");
     messageText(slot, 192, 7, "1-4: drive N: new D/E: eject Del: delete F11: reset Esc/F10: exit");
     queue_add_blocking(&readyFrames, &slot);
@@ -466,20 +486,21 @@ void drawNewDisk() {
     queue_remove_blocking(&freeFrames,&slot);
     statsDrawn[slot]=false;
     std::memset(frames[slot],0,sizeof frames[slot]);
-    messageText(slot,0,7,"CREATE NEW DISK");
+    messageText(slot,0,7,exportTapeOpen?"EXPORT RAM CASSETTE":"CREATE NEW DISK");
     browserText(slot,16,7,"Dir: ",browser.path+2);
     char drive[]="Drive: 1"; drive[7]=char('1'+selectedDrive);
-    messageText(slot,32,7,drive);
+    if (!exportTapeOpen) messageText(slot,32,7,drive);
     char line[79]; StatsWriter w(line);
     w.text("Filename: "); w.text(newDiskName.text); w.put('_');
     messageText(slot,56,6,line);
-    messageText(slot,80,7,newDiskLayout==mz2000::NewDiskLayout::DiskBasic
+    if (exportTapeOpen) messageText(slot,80,7,"MZT / all completed records in RAM");
+    else messageText(slot,80,7,newDiskLayout==mz2000::NewDiskLayout::DiskBasic
         ? "Format: MZ Disk BASIC (Tab to change)" : "Format: Blank (Tab to change)");
-    messageText(slot,88,7,"D88 / 2D / 320 KiB data / mount RW");
-    messageText(slot,96,7,"A-Z, 0-9, - and _; .d88 is appended automatically");
+    if (!exportTapeOpen) messageText(slot,88,7,"D88 / 2D / 320 KiB data / mount RW");
+    messageText(slot,96,7,exportTapeOpen?"A-Z, 0-9, - and _; .mzt is appended automatically":"A-Z, 0-9, - and _; .d88 is appended automatically");
     messageText(slot,112,7,"Existing files are never overwritten");
     browserText(slot,152,6,"",newDiskStatus);
-    messageText(slot,184,7,"Enter: create and insert without reset   Esc/F10: cancel");
+    messageText(slot,184,7,exportTapeOpen?"Enter: save to SD   Esc/F10: cancel":"Enter: create and insert without reset   Esc/F10: cancel");
     queue_add_blocking(&readyFrames,&slot);
 }
 void drawDelete() {
@@ -530,10 +551,10 @@ bool anyGuestKey() {
     for (auto k : usbReport.keys) if (k) return true;
     return false;
 }
-enum BrowserKey : uint16_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
+enum BrowserKey : uint32_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
     Enter=32, Escape=64, Eject=128, Refresh=256, EjectDisk=512,
-    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192, NewDisk=16384, DeleteFile=32768 };
-uint16_t browserKeys() {
+    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192, NewDisk=16384, DeleteFile=32768, BlankTape=65536, ExportTape=131072 };
+uint32_t browserKeys() {
     return (held(0x52) ? Up : 0) | (held(0x51) ? Down : 0) |
         (held(0x4b) ? PgUp : 0) | (held(0x4e) ? PgDown : 0) |
         (held(0x2a) || held(0x50) ? Parent : 0) |
@@ -542,9 +563,10 @@ uint16_t browserKeys() {
         (held(0x07) ? EjectDisk : 0) |
         (held(0x1e) ? Drive1 : 0) | (held(0x1f) ? Drive2 : 0) |
         (held(0x20) ? Drive3 : 0) | (held(0x21) ? Drive4 : 0) |
-        (held(0x11) ? NewDisk : 0) | (held(0x4c) ? DeleteFile : 0);
+        (held(0x11) ? NewDisk : 0) | (held(0x4c) ? DeleteFile : 0) |
+        (held(0x05) ? BlankTape : 0) | (held(0x16) ? ExportTape : 0);
 }
-void handleBrowser(uint16_t edges) {
+void handleBrowser(uint32_t edges) {
     if (!edges) return;
     if (edges & Escape) { closeBrowser(false); return; }
     browserStatus = "";
@@ -553,8 +575,25 @@ void handleBrowser(uint16_t edges) {
         for (unsigned drive=0; drive<DriveCount; ++drive)
             if (edges & (Drive1 << drive)) { selectedDrive=drive; break; }
     }
+    else if (edges & BlankTape) {
+        if (machine.tape().dirty() || machine.tape().recording())
+            browserStatus="Save RAM tape (S), or Ctrl+E to discard it";
+        else {
+            ejectTape(); machine.tape().blank(tapeImage,sizeof tapeImage);
+            closeBrowser(false); return;
+        }
+    }
+    else if (edges & ExportTape) {
+        if (!machine.tape().ramCassette() || !machine.tape().size() || machine.tape().recording())
+            browserStatus="No completed RAM cassette to export (stop recording first)";
+        else {
+            newDiskName.reset(); newDiskStatus=""; newDiskOpen=true; exportTapeOpen=true;
+            oldNamePs2=ps2Report; oldNameUsb=usbReport;
+            drawNewDisk(); return;
+        }
+    }
     else if (edges & NewDisk) {
-        newDiskName.reset(); newDiskStatus=""; newDiskOpen=true;
+        newDiskName.reset(); newDiskStatus=""; newDiskOpen=true; exportTapeOpen=false;
         newDiskLayout=mz2000::NewDiskLayout::Blank;
         oldNamePs2=ps2Report; oldNameUsb=usbReport; // do not type the opening N
         drawNewDisk(); return;
@@ -568,7 +607,11 @@ void handleBrowser(uint16_t edges) {
     }
     else if (edges & Parent) scan = browser.parent();
     else if (edges & Refresh) scan = true;
-    else if (edges & Eject) { ejectTape(); }
+    else if (edges & Eject) {
+        if ((machine.tape().dirty() || machine.tape().recording()) && !(held(0xe0)||held(0xe4)))
+            browserStatus="Save RAM tape (S), or Ctrl+E to discard it";
+        else ejectTape();
+    }
     else if (edges & EjectDisk) { ejectDisk(selectedDrive); }
     else if (edges & PgUp) scan = browser.prevPage();
     else if (edges & PgDown) scan = browser.nextPage();
@@ -606,6 +649,7 @@ void handleBrowser(uint16_t edges) {
                 case TapeLoad::Duplicate: browserStatus = "Disk image already mounted in another drive"; break;
                 case TapeLoad::ReadOnly: browserStatus = "Write protected/unsupported RW; use Enter for RO"; break;
                 case TapeLoad::NotExecutable: browserStatus = "Not a direct-boot binary; use Enter for cassette LOAD"; break;
+                case TapeLoad::UnsavedTape: browserStatus = "Save RAM tape (S), or Ctrl+E to discard it"; break;
                 }
             }
         }
@@ -613,22 +657,27 @@ void handleBrowser(uint16_t edges) {
     if (scan && !readBrowserPage()) browserStatus = "Cannot read directory; R to retry or Backspace";
     drawBrowser();
 }
-void handleNewDisk(uint16_t edges, bool cancel) {
+void handleNewDisk(uint32_t edges, bool cancel) {
     if (cancel || (edges & Escape)) {
-        newDiskOpen=false; drawBrowser(); return;
+        newDiskOpen=false; exportTapeOpen=false; drawBrowser(); return;
     }
     if (edges & Enter) {
         char name[mz2000::NewDiskName::Capacity];
         char path[mz2000::TapeBrowser::PathCapacity];
-        if (!newDiskName.filename(name)) newDiskStatus="Enter a name (1-48 letters, digits, - or _)";
+        if (!newDiskName.filename(name,exportTapeOpen)) newDiskStatus="Enter a name (1-48 letters, digits, - or _)";
         else if (!browser.join(path,name)) newDiskStatus="File path too long";
         else {
-            switch (createNewDisk(path,name)) {
+            switch (exportTapeOpen?exportTape(path):createNewDisk(path,name)) {
             case CreateDisk::Exists: newDiskStatus="File already exists; choose another name"; break;
             case CreateDisk::IoError: newDiskStatus="Cannot create/write disk on SD"; break;
             case CreateDisk::Partial: newDiskStatus="SD failure; incomplete file may remain"; break;
             case CreateDisk::Ok:
                 newDiskOpen=false;
+                if (exportTapeOpen) {
+                    exportTapeOpen=false; machine.tape().markSaved();
+                    readBrowserPage(); browserStatus="RAM cassette exported to SD";
+                    drawBrowser(); return;
+                }
                 if (loadDisk(path,selectedDrive,mz2000::D88::Format::D88,true)==TapeLoad::Ok) {
                     closeBrowser(false); return;
                 }
@@ -645,7 +694,7 @@ void handleNewDisk(uint16_t edges, bool cancel) {
         if (!modified) {
             auto edit=[&](uint8_t key) {
                 if (oldNamePs2.has(key) || oldNameUsb.has(key)) return;
-                if (key==0x2b) { // Tab: toggle layout; not part of filename
+                if (key==0x2b && !exportTapeOpen) { // Tab: toggle layout; not part of filename
                     newDiskLayout=newDiskLayout==mz2000::NewDiskLayout::Blank
                         ? mz2000::NewDiskLayout::DiskBasic : mz2000::NewDiskLayout::Blank;
                     changed=true;
@@ -658,7 +707,7 @@ void handleNewDisk(uint16_t edges, bool cancel) {
     }
     oldNamePs2=ps2Report; oldNameUsb=usbReport;
 }
-void handleDelete(uint16_t edges, bool cancel) {
+void handleDelete(uint32_t edges, bool cancel) {
     if (cancel || (edges & Escape)) {
         deleteOpen = false; browserStatus = "Delete cancelled"; drawBrowser(); return;
     }
@@ -693,7 +742,7 @@ void inputTick() {
     const bool tapeMonitorKey = held(0x41) && (held(0xe0) || held(0xe4)); // Ctrl+F8
     const bool tapeMonitorEdge = tapeMonitorKey && !oldTapeMonitorKey;
     oldTapeMonitorKey = tapeMonitorKey;
-    const uint16_t keys = browserKeys(), edges = keys & ~oldBrowserKeys;
+    const uint32_t keys = browserKeys(), edges = keys & ~oldBrowserKeys;
     oldBrowserKeys = keys;
     oldStatsKey = statsKey;
     oldReload = reload; oldReset = reset; oldMonitor = mode;

@@ -52,6 +52,14 @@ static void testCreate() {
     CHECK(syncFailure.syncs==1&&syncFailure.closes==1&&syncFailure.removes==1);
     TestFile closeFailure; closeFailure.closeOK=false;
     CHECK(create(closeFailure)==CreateDisk::Partial&&closeFailure.closes==1&&!closeFailure.removes);
+    // RAM cassette export uses the same exclusive create/cleanup transaction.
+    uint8_t data[]={1,2,3,4};
+    auto exportTape=[&](TestFile& f){return createMedia(f,"0:/mz/test.mzt",[&](TestFile& opened){return opened.write(data,sizeof data);});};
+    TestFile tape; CHECK(exportTape(tape)==CreateDisk::Ok && tape.bytes==std::vector<uint8_t>({1,2,3,4}));
+    TestFile tapeExists; tapeExists.opened=OpenNewDisk::Exists; tapeExists.bytes={42};
+    CHECK(exportTape(tapeExists)==CreateDisk::Exists && tapeExists.bytes==std::vector<uint8_t>({42}));
+    TestFile tapeShort; tapeShort.failWrite=0;
+    CHECK(exportTape(tapeShort)==CreateDisk::IoError && tapeShort.bytes.empty() && tapeShort.removes==1);
     TestFile removeFailure; removeFailure.failWrite=1; removeFailure.removeOK=false;
     CHECK(create(removeFailure)==CreateDisk::Partial&&removeFailure.removes==1&&!removeFailure.bytes.empty());
 }
@@ -131,6 +139,11 @@ int main() {
     CHECK(name.filename(filename)&&!std::strcmp(filename,"Work_1.d88"));
     CHECK(name.edit(0x2a,false)); CHECK(!name.filename(filename));
     CHECK(name.edit(0x25,false)); CHECK(name.filename(filename));
+    NewDiskName tapeName; CHECK(tapeName.edit(0x04,false));
+    CHECK(tapeName.filename(filename,true)&&!std::strcmp(filename,"a.mzt"));
+    CHECK(tapeName.edit(0x37,false)); CHECK(tapeName.edit(0x10,false)); CHECK(tapeName.edit(0x1d,false)); CHECK(tapeName.edit(0x17,false));
+    CHECK(tapeName.filename(filename,true)&&!std::strcmp(filename,"a.mzt")); CHECK(!tapeName.filename(filename));
+    CHECK(name.filename(filename));
     TapeBrowser browser; char path[TapeBrowser::PathCapacity];
     CHECK(browser.enter("games")); CHECK(browser.join(path,filename));
     CHECK(!std::strcmp(path,"0:/mz/games/Work_1.d88"));
