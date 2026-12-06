@@ -12,6 +12,11 @@ void Cpu::reset() {
     pins_ = z80_init(&cpu_);
     stalled_ = false;
 }
+void Cpu::start(uint16_t pc, uint16_t sp) {
+    reset();
+    cpu_.sp = sp;
+    pins_ = z80_prefetch(&cpu_, pc);
+}
 void MZ_HOT(cpu_run) Cpu::run(unsigned ticks) { while (ticks--) tick(); }
 void MZ_HOT(cpu_tick) Cpu::tick() {
     // Freeze the CPU at an outstanding bus request while the video clock

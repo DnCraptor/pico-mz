@@ -42,5 +42,16 @@ int main() {
     if (!m.loadDat(dat,sizeof dat)) return 1;
     cpu.reset(); cpu.run(1000);
     if (m.iplMode() || m.read(0x4000)!=0xa5) return 1;
-    std::puts("MZ-2000 CPU smoke, PIT sound, NST, DAT and slice timing tests passed");
+    // MZT direct boot: HALT at load address, code starts one byte later.
+    // PUSH/POP also verifies the stack chosen below the loaded body.
+    uint8_t tape[128+12]{};
+    tape[0]=1; tape[0x12]=12; tape[0x15]=0x60;
+    tape[0x16]=1; tape[0x17]=0x60;
+    const uint8_t body[]={0x76,0x21,0x34,0x12,0xe5,0xd1,0x7a,0x32,0x00,0x40,0x76,0x00};
+    for(unsigned i=0;i<sizeof body;++i) tape[128+i]=body[i];
+    uint16_t entry,stack;
+    if(!m.tape().insert(tape,sizeof tape)||!m.bootTape(entry,stack)) return 1;
+    cpu.start(entry,stack); cpu.run(1000);
+    if(m.read(0x4000)!=0x12||m.read(0x5ffe)!=0x34||m.read(0x5fff)!=0x12) return 1;
+    std::puts("MZ-2000 CPU smoke, PIT sound, NST, DAT/MZT and slice timing tests passed");
 }

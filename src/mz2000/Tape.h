@@ -15,6 +15,30 @@ public:
     static unsigned bodySize(const uint8_t* header) {
         return unsigned(header[0x12]) | (unsigned(header[0x13]) << 8);
     }
+    // Direct launch is deliberately restricted to a self-contained binary
+    // whose entry lies within its loaded body. The IPL aliases 8000h to
+    // normal RAM 0000h; recognize the conventional 8000h/0000h boot header.
+    struct Program { unsigned size; uint16_t load, entry; };
+    static bool directProgram(const uint8_t* header, Program& program) {
+        if (!header || header[0] != 1) return false;
+        const unsigned size = bodySize(header);
+        unsigned load = unsigned(header[0x14]) | (unsigned(header[0x15]) << 8);
+        const unsigned entry = unsigned(header[0x16]) | (unsigned(header[0x17]) << 8);
+        if (load == 0x8000 && entry == 0 && size <= 0x7fe0) load = 0;
+        if (!size || size > 65536u - load || entry < load || entry >= load + size)
+            return false;
+        program = {size, uint16_t(load), uint16_t(entry)};
+        return true;
+    }
+    const uint8_t* firstHeader() const { return inserted_ ? image_ : nullptr; }
+    // The first file was consumed by direct loading. Stop at the beginning
+    // of its trailing gap (or EOT for a single-file tape), not at its leader.
+    void consumeFirstRecord() {
+        rewind();
+        if (!inserted_) return;
+        seg_ = count_ > 1 ? DataSegments : End;
+        if (!atEnd()) cachePulse();
+    }
     // Caller owns the image; keep it unchanged until eject(). Build a compact
     // record index (including checksums) only at insertion, not during PLAY.
     bool insert(const uint8_t* data, size_t size) {

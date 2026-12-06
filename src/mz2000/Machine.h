@@ -23,6 +23,9 @@ public:
     // Raw boot binary at 0000h; caller resets the CPU after success.
     static constexpr unsigned MaxDatSize = Width * Height / 2; // one packed frame
     bool loadDat(const uint8_t* data, size_t size);
+    // Boot the first record of the inserted tape; return CPU entry and stack.
+    // On failure neither machine state nor tape position is changed.
+    bool bootTape(uint16_t& entry, uint16_t& stack);
     Tape& tape() { return tape_; }
     Fdc& fdc() { return fdc_; }
     // 2 KiB pages, including IPL aliasing and the text VRAM mirror.
@@ -73,6 +76,7 @@ private:
     enum class Window : uint8_t { Ram, Text, Graphics };
     Window window(uint16_t address) const;
     void setPC(uint8_t value);
+    void directBootDefaults();
     uint8_t keyboard() const;
     Tape tape_;
     Fdc fdc_;

@@ -30,12 +30,34 @@ bool Machine::loadDat(const uint8_t* data, size_t size) {
     // connected; reset peripherals just as for a deliberate cold boot.
     powerOn();
     std::memcpy(ram_, data, size);
+    directBootDefaults();
+    return true;
+}
+bool Machine::bootTape(uint16_t& entry, uint16_t& stack) {
+    const uint8_t* header = tape_.firstHeader();
+    Tape::Program program{};
+    if (!Tape::directProgram(header, program)) return false;
+    powerOn(); // mounted disks and tape survive; RAM and peripherals reset
+    // The real IPL leaves the cassette header at CF00h in IPL mapping
+    // (4F00h in Normal). For boot-at-zero binaries preserve this handoff;
+    // copy the body last so a large binary always wins on overlap.
+    if (program.load == 0 && program.entry == 0)
+        std::memcpy(ram_ + 0x4f00, header, Tape::HeaderSize);
+    std::memcpy(ram_ + program.load, header + Tape::HeaderSize, program.size);
+    directBootDefaults();
+    tape_.consumeFirstRecord();
+    entry = program.entry;
+    // High-loaded programs get a stack below their body; low boot images
+    // use the reset stack. Software may still set its own SP.
+    stack = program.load >= 0x2000 ? program.load : 0xffff;
+    return true;
+}
+void Machine::directBootDefaults() {
     // IPL handoff defaults for MZ-2000 (MZ-2K Player, mz.js runFile).
     // PC3/BST high, normal display, keyboard scan enabled, RAM visible.
     pc_ = 0x58;
     e8_ = 0x13;
     iplMode_ = false;
-    return true;
 }
 Machine::Window MZ_HOT(window) Machine::window(uint16_t a) const {
     if (!(e8_ & 0x80) || a < 0xc000) return Window::Ram;

@@ -106,6 +106,11 @@ void Cpu::reset() {
     else Z80::reset();
     debt_ = 0;
 }
+void Cpu::start(uint16_t pc, uint16_t sp) {
+    reset();
+    Z80::setRegPC(pc);
+    Z80::setRegSP(sp);
+}
 void MZ_HOT(jls_run) Cpu::run(unsigned ticks) {
     if (ticks <= debt_) { debt_ -= ticks; return; }
     const unsigned limit = ticks - debt_;

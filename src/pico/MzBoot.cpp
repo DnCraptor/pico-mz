@@ -136,13 +136,13 @@ bool readRom(const char* path, uint8_t* dst) {
 }
 // Validate all record headers before replacing the live image. No second
 // image buffer; a failed full read after validation leaves the deck empty.
-enum class TapeLoad { Ok, Missing, Invalid, IoError, Duplicate, ReadOnly };
+enum class TapeLoad { Ok, Missing, Invalid, IoError, Duplicate, ReadOnly, NotExecutable };
 void ejectTape() {
     machine.tape().eject();
     mountedTape[0] = '\0';
     mountedTapeId = {};
 }
-TapeLoad loadTape(const char* path) {
+TapeLoad loadTape(const char* path, bool direct = false) {
     FIL f;
     const FRESULT r = f_open(&f, path, FA_READ);
     if (r == FR_NO_FILE || r == FR_NO_PATH) return TapeLoad::Missing;
@@ -163,6 +163,12 @@ TapeLoad loadTape(const char* path) {
         if (!body || body > size - pos - sizeof header) {
             f_close(&f); return TapeLoad::Invalid;
         }
+        if (direct && !pos) {
+            mz2000::Tape::Program program{};
+            if (!mz2000::Tape::directProgram(header, program)) {
+                f_close(&f); return TapeLoad::NotExecutable;
+            }
+        }
         pos += sizeof header + body;
     }
     if (f_lseek(&f, 0) != FR_OK) { f_close(&f); return TapeLoad::IoError; }
@@ -174,6 +180,12 @@ TapeLoad loadTape(const char* path) {
     if (!machine.tape().insert(tapeImage, size)) return TapeLoad::Invalid;
     mountedTapeId = identity;
     std::strcpy(mountedTape, path); // all callers use bounded paths or literals
+    if (direct) {
+        uint16_t entry, stack;
+        if (!machine.bootTape(entry, stack)) return TapeLoad::NotExecutable;
+        cpu.start(entry, stack);
+        restartTiming = true;
+    }
     return TapeLoad::Ok;
 }
 // Disk image I/O is on core 0 only: track-cache misses and complete sector
@@ -315,7 +327,7 @@ bool boot() {
     machine.powerOn();
     cpu.reset();
     restartTiming = true;
-    openBrowser("Insert media or run DAT; Esc/F10 resumes original IPL");
+    openBrowser("Insert media / run DAT / Alt+Enter MZT; Esc/F10: IPL");
     return true;
 }
 void render() {
@@ -445,7 +457,7 @@ void drawBrowser() {
     if (!browser.count) messageText(slot, 56, 7, "(no matching entries)");
     browserText(slot, 168, 6, "", browserStatus);
     messageText(slot, 176, 7, "Up/Down PgUp/PgDn  Backspace: parent  R: refresh");
-    messageText(slot, 184, 7, "Enter: insert/open/run DAT  Shift+Enter: insert+reset  Ctrl: RW");
+    messageText(slot, 184, 7, "Enter: insert/run DAT  Alt+Enter: run MZT/MZF  Shift: reset  Ctrl: RW");
     messageText(slot, 192, 7, "1-4: drive N: new D/E: eject Del: delete F11: reset Esc/F10: exit");
     queue_add_blocking(&readyFrames, &slot);
 }
@@ -578,20 +590,22 @@ void handleBrowser(uint16_t edges) {
                 const bool disk = mz2000::TapeBrowser::diskName(e.name);
                 const bool dat = mz2000::TapeBrowser::datName(e.name);
                 const bool reset = held(0xe1) || held(0xe5);
+                const bool direct = !disk && !dat && (held(0xe2) || held(0xe6));
                 const auto format = mz2000::TapeBrowser::rawDiskName(e.name) ?
                     mz2000::D88::Format::Raw2D : mz2000::TapeBrowser::dskName(e.name) ?
                     mz2000::D88::Format::Dsk : mz2000::D88::Format::D88;
                 const bool write = held(0xe0) || held(0xe4);
-                switch (dat ? loadDat(path) : disk ? loadDisk(path, selectedDrive, format, write) : loadTape(path)) {
+                switch (dat ? loadDat(path) : disk ? loadDisk(path, selectedDrive, format, write) : loadTape(path, direct)) {
                 case TapeLoad::Ok:
                     // Normal insertion resumes the running guest. Only an
                     // explicit Shift requests IPL reset; DAT already booted.
-                    closeBrowser(!dat && reset); return;
+                    closeBrowser(!dat && !direct && reset); return;
                 case TapeLoad::Missing: browserStatus = "File disappeared; R to refresh"; break;
                 case TapeLoad::Invalid: browserStatus = dat ? "DAT must contain 1-64000 bytes" : disk ? "Invalid D88/DSK/2D disk image" : "Invalid MZT/MZF or larger than 80 KiB"; break;
                 case TapeLoad::IoError: browserStatus = "SD I/O failed; inspect mounted media above"; break;
                 case TapeLoad::Duplicate: browserStatus = "Disk image already mounted in another drive"; break;
                 case TapeLoad::ReadOnly: browserStatus = "Write protected/unsupported RW; use Enter for RO"; break;
+                case TapeLoad::NotExecutable: browserStatus = "Not a direct-boot binary; use Enter for cassette LOAD"; break;
                 }
             }
         }
