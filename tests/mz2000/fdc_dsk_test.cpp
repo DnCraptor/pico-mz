@@ -56,7 +56,11 @@ int main() {
     };
     Image standard(false,40,2,4352); // entire two-sided 2D, all tracks
     for(unsigned t=0;t<80;++t) standard.track(t);
-    CHECK(mount(standard)==D88::Mount::Ok); CHECK(standard.reads==1);
+    const auto forbiddenWriter=+[](void*,uint32_t,const uint8_t*,unsigned)->bool {
+        CHECK(false); return false;
+    };
+    CHECK(f.mount(Image::read,&standard,standard.bytes.size(),0,D88::Format::Dsk,forbiddenWriter)==D88::Mount::Ok);
+    CHECK(!f.writable(0)); CHECK(standard.reads==1);
     f.out(0xdc,0x84);
     for(unsigned t=0;t<80;++t) {
         seek(t);

@@ -71,6 +71,10 @@ add_executable(fdc_dsk_test fdc_dsk_test.cpp)
 target_include_directories(fdc_dsk_test PRIVATE "${MZ_SRC}")
 add_test(NAME fdc_dsk COMMAND fdc_dsk_test)
 
+add_executable(fdc_write_test fdc_write_test.cpp)
+target_include_directories(fdc_write_test PRIVATE "${MZ_SRC}")
+add_test(NAME fdc_write COMMAND fdc_write_test)
+
 option(MZ_CPU_TEST "Build Z80 integration test (selected backend)" OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/MzZ80.cmake")
 if(MZ_CPU_TEST)

@@ -129,7 +129,7 @@ bool readRom(const char* path, uint8_t* dst) {
 }
 // Validate all record headers before replacing the live image. No second
 // image buffer; a failed full read after validation leaves the deck empty.
-enum class TapeLoad { Ok, Missing, Invalid, IoError };
+enum class TapeLoad { Ok, Missing, Invalid, IoError, Duplicate, ReadOnly };
 void ejectTape() {
     machine.tape().eject();
     mountedTape[0] = '\0';
@@ -166,32 +166,61 @@ TapeLoad loadTape(const char* path) {
     std::strcpy(mountedTape, path); // all callers use bounded paths or literals
     return TapeLoad::Ok;
 }
-// Disk image reads are on core 0 only, on track-cache misses. No FatFs access
-// from the HDMI core, DMA handlers or the emulated T-state clock.
+// Disk image I/O is on core 0 only: track-cache misses and complete sector
+// writes. No FatFs access from HDMI, DMA handlers or the T-state clock.
 bool diskReadAt(void* context, uint32_t offset, uint8_t* dst, unsigned size) {
     auto* f = static_cast<FIL*>(context);
     UINT n = 0;
     return f_lseek(f, offset) == FR_OK && f_read(f, dst, size, &n) == FR_OK && n == size;
+}
+bool diskWriteAt(void* context, uint32_t offset, const uint8_t* src, unsigned size) {
+    auto* f = static_cast<FIL*>(context);
+    UINT n = 0;
+    const auto length = f_size(f);
+    if (offset > length || size > length-offset) return false;
+    if (f_lseek(f, offset) != FR_OK || f_write(f, src, size, &n) != FR_OK || n != size)
+        return false;
+    return f_sync(f) == FR_OK;
 }
 void ejectDisk(unsigned drive) {
     machine.fdc().eject(drive);
     if (diskFileOpen[drive]) { f_close(&diskFile[drive]); diskFileOpen[drive] = false; }
     mountedDisk[drive][0] = '\0';
 }
-TapeLoad loadDisk(const char* path, unsigned drive, mz2000::D88::Format format) {
+TapeLoad loadDisk(const char* path, unsigned drive, mz2000::D88::Format format, bool write) {
+    if (write && format == mz2000::D88::Format::Dsk) return TapeLoad::ReadOnly;
     ejectDisk(drive);
     const FRESULT r = f_open(&diskFile[drive], path, FA_READ);
     if (r == FR_NO_FILE || r == FR_NO_PATH) return TapeLoad::Missing;
     if (r != FR_OK) return TapeLoad::IoError;
     diskFileOpen[drive] = true;
+    // FF_FS_LOCK is disabled. Compare FAT object identity rather than spelling
+    // (case, short aliases) to prevent stale buffers from duplicate opens.
+    for (unsigned i=0; i<DriveCount; ++i) {
+        if (i != drive && diskFileOpen[i] && diskFile[i].obj.fs == diskFile[drive].obj.fs &&
+            diskFile[i].obj.sclust == diskFile[drive].obj.sclust) {
+            ejectDisk(drive); return TapeLoad::Duplicate;
+        }
+    }
+    if (write) {
+        const FRESULT closed = f_close(&diskFile[drive]);
+        diskFileOpen[drive] = false;
+        if (closed != FR_OK) return TapeLoad::IoError;
+        const FRESULT opened = f_open(&diskFile[drive], path, FA_READ | FA_WRITE | FA_OPEN_EXISTING);
+        if (opened == FR_DENIED || opened == FR_WRITE_PROTECTED) return TapeLoad::ReadOnly;
+        if (opened != FR_OK) return TapeLoad::IoError;
+        diskFileOpen[drive] = true;
+    }
     const uint64_t size = f_size(&diskFile[drive]);
     if (size > UINT32_MAX) { ejectDisk(drive); return TapeLoad::Invalid; }
-    const auto result = machine.fdc().mount(diskReadAt, &diskFile[drive], uint32_t(size), drive, format);
+    const auto result = machine.fdc().mount(diskReadAt, &diskFile[drive], uint32_t(size), drive, format,
+                                          write ? diskWriteAt : nullptr);
     if (result != mz2000::D88::Mount::Ok) {
         ejectDisk(drive);
         return result == mz2000::D88::Mount::Invalid ? TapeLoad::Invalid : TapeLoad::IoError;
     }
     std::strcpy(mountedDisk[drive], path);
+    if (write && !machine.fdc().writable(drive)) return TapeLoad::ReadOnly;
     return TapeLoad::Ok;
 }
 void openBrowser(const char* status = "");
@@ -299,9 +328,10 @@ void drawBrowser() {
     w.text(machine.tapeMonitor() ? "ON" : "OFF");
     messageText(slot, 0, 7, page);
     for (unsigned drive=0; drive<DriveCount; ++drive) {
-        char prefix[] = "  Disk 1: ";
+        char prefix[] = "  Disk 1 RO: ";
         prefix[0] = drive == selectedDrive ? '>' : ' ';
         prefix[7] = char('1' + drive);
+        prefix[10] = machine.fdc().writable(drive) ? 'W' : 'O';
         browserText(slot, 24 + drive * 8, drive == selectedDrive ? 6 : 7, prefix,
                     mountedDisk[drive][0] ? mountedDisk[drive] + 2 : "(empty)");
     }
@@ -314,7 +344,7 @@ void drawBrowser() {
     if (!browser.count) messageText(slot, 56, 7, "(no matching entries)");
     browserText(slot, 168, 6, "", browserStatus);
     messageText(slot, 176, 7, "Up/Down PgUp/PgDn  Backspace: parent  R: refresh");
-    messageText(slot, 184, 7, "Enter: boot/open dir  Shift+Enter: insert only");
+    messageText(slot, 184, 7, "Enter: boot/open  Shift: insert only  Ctrl+Enter: disk RW");
     messageText(slot, 192, 7, "1-4: drive  D: eject disk  E: eject tape  F11: reset  Esc/F10: return");
     queue_add_blocking(&readyFrames, &slot);
 }
@@ -388,14 +418,17 @@ void handleBrowser(uint16_t edges) {
                 const auto format = mz2000::TapeBrowser::rawDiskName(e.name) ?
                     mz2000::D88::Format::Raw2D : mz2000::TapeBrowser::dskName(e.name) ?
                     mz2000::D88::Format::Dsk : mz2000::D88::Format::D88;
-                switch (disk ? loadDisk(path, selectedDrive, format) : loadTape(path)) {
+                const bool write = held(0xe0) || held(0xe4);
+                switch (disk ? loadDisk(path, selectedDrive, format, write) : loadTape(path)) {
                 case TapeLoad::Ok:
                     // Inserting a medium must not silently eject any other.
                     // The original IPL chooses the boot medium and drive.
                     closeBrowser(reset); return;
                 case TapeLoad::Missing: browserStatus = "File disappeared; R to refresh"; break;
                 case TapeLoad::Invalid: browserStatus = disk ? "Invalid D88/DSK/2D disk image" : "Invalid MZT/MZF or larger than 80 KiB"; break;
-                case TapeLoad::IoError: browserStatus = "SD read failed; inspect mounted media above"; break;
+                case TapeLoad::IoError: browserStatus = "SD I/O failed; inspect mounted media above"; break;
+                case TapeLoad::Duplicate: browserStatus = "Disk image already mounted in another drive"; break;
+                case TapeLoad::ReadOnly: browserStatus = "Write protected/unsupported RW; use Enter for RO"; break;
                 }
             }
         }

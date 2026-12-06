@@ -4,13 +4,15 @@
 #include <cstring>
 
 namespace mz2000 {
-// Read-only D88, CPC/Extended DSK and headerless 2D. All drives share one track cache.
+// D88, CPC/Extended DSK and headerless 2D. All drives share one track cache.
+// Existing D88/2D sectors may be written through an optional bounded writer.
 // D88 offsets and CHRN fields are stored in on-disk order; the inverted
 // MZ CPU bus is handled by Fdc, not by the image reader.
 class D88 {
 public:
     static constexpr unsigned TrackCount = 164, HeaderSize = 0x2b0, CacheSize = 8192;
     using Reader = bool (*)(void*, uint32_t, uint8_t*, unsigned);
+    using Writer = bool (*)(void*, uint32_t, const uint8_t*, unsigned);
     enum class Mount { Ok, Invalid, IoError };
     enum class Format { D88, Raw2D, Dsk };
     static constexpr unsigned RawTracks=80, RawSectors=16, RawSectorBytes=256;
@@ -33,15 +35,18 @@ public:
             return {p};
         }
     };
-    void eject() { reader_ = nullptr; }
+    void eject() { reader_ = nullptr; writer_ = nullptr; }
     bool inserted() const { return reader_ != nullptr; }
-    Mount mount(Reader reader, void* context, uint32_t size, Format format = Format::D88) {
+    bool writable() const { return inserted() && writer_; }
+    bool supportsDeletedWrite() const { return format_ == Format::D88; }
+    Mount mount(Reader reader, void* context, uint32_t size, Format format = Format::D88,
+                Writer writer = nullptr) {
         eject();
         if (!reader) return Mount::Invalid;
         format_ = format;
         if (format == Format::Raw2D) {
             if (size != RawSize) return Mount::Invalid;
-            size_=size; context_=context; reader_=reader;
+            size_=size; context_=context; reader_=reader; writer_=writer;
             return Mount::Ok;
         }
         if (format == Format::Dsk) return mountDsk(reader, context, size);
@@ -68,6 +73,7 @@ public:
             if (span < 16 || span > CacheSize) return Mount::Invalid;
         }
         size_ = size; context_ = context; reader_ = reader;
+        if (!h[0x1a]) writer_ = writer; // D88 image write-protect byte
         return Mount::Ok;
     }
     // Sector headers are validated on first use of the track. No pointer is
@@ -109,10 +115,39 @@ public:
         cache.count = n; cache.track = index; cache.owner = this;
         return true;
     }
+    // Only the completed sector is committed; the FDC stages its bytes in
+    // the existing track cache. The writer must flush before reporting success.
+    bool writeSector(Cache& cache, uint8_t* h, bool deleted) {
+        if (!writable() || cache.owner != this || cache.track >= TrackCount) return false;
+        const unsigned len = le16(h+14);
+        uint32_t offset;
+        const uint8_t* src;
+        unsigned n;
+        if (format_ == Format::Raw2D) {
+            if (deleted || len != RawSectorBytes || !h[2] || h[2] > RawSectors) return false;
+            offset = cache.track * RawTrackBytes + (h[2]-1u)*RawSectorBytes;
+            src = h+16; n = len;
+        } else if (format_ == Format::D88) {
+            // The actual physical record offset, not CHRN (IDs can repeat).
+            offset = offsets_[cache.track] + uint32_t(h-cache.bytes);
+            h[7] = deleted ? 0x10 : 0;
+            h[8] = 0; // a successful write regenerates the data CRC
+            src = h; n = 16+len;
+        } else return false;
+        if (offset > size_ || n > size_-offset || !writer_(context_, offset, src, n)) {
+            // A short/failed write is not a successful cached update. Further
+            // writes require remounting, and the next read reloads the image.
+            writer_ = nullptr;
+            cache.invalidate();
+            return false;
+        }
+        return true;
+    }
 private:
     static unsigned le16(const uint8_t* p) { return p[0] | (unsigned(p[1]) << 8); }
     static uint32_t le32(const uint8_t* p) { return le16(p) | (uint32_t(le16(p+2)) << 16); }
     Reader reader_ = nullptr;
+    Writer writer_ = nullptr;
     void* context_ = nullptr;
     uint32_t size_ = 0, offsets_[TrackCount]{};
     Format format_ = Format::D88;
@@ -198,16 +233,16 @@ private:
 class Fdc {
 public:
     enum Status : uint8_t { Busy=1, Drq=2, Index=2, Track0=4, Crc=8,
-        Rnf=16, Head=32, Deleted=32, Protect=64, NotReady=128 };
+        Rnf=16, Head=32, Deleted=32, WriteFault=32, Protect=64, NotReady=128 };
     static constexpr unsigned FirstDrqTicks = 400, Revolution = 800000, IndexTicks = 16000;
     static constexpr unsigned SectorSearchTicks = 5 * Revolution;
     static constexpr unsigned DriveCount = 4;
     D88::Mount mount(D88::Reader reader, void* context, uint32_t size, unsigned drive = 0,
-                     D88::Format format = D88::Format::D88) {
+                     D88::Format format = D88::Format::D88, D88::Writer writer = nullptr) {
         if (drive >= DriveCount) return D88::Mount::Invalid;
         if (!inserted()) reset();
         mediaChanged(drive);
-        const auto result = disks_[drive].mount(reader, context, size, format);
+        const auto result = disks_[drive].mount(reader, context, size, format, writer);
         if (result == D88::Mount::Ok) mounted_ |= uint8_t(1u << drive);
         return result;
     }
@@ -219,6 +254,7 @@ public:
     }
     bool inserted() const { return mounted_ != 0; }
     bool inserted(unsigned drive) const { return drive < DriveCount && (mounted_ & (1u << drive)); }
+    bool writable(unsigned drive) const { return inserted(drive) && disks_[drive].writable(); }
     void reset() {
         drive_=side_=track_=data_=command_=status_=addressIndex_=0;
         sector_=1; direction_=1; type1_=true; motor_=singleDensity_=false;
@@ -259,7 +295,7 @@ public:
         case 0xd8: command(v); break;
         case 0xd9: if (!(status_ & Busy)) track_=v; break;
         case 0xda: if (!(status_ & Busy)) sector_=v; break;
-        case 0xdb: if (!(status_ & Busy)) data_=v; break;
+        case 0xdb: writeData(v); break;
         case 0xdc:
             // Same approximation as MAME: DC bit 2 not decoded.
             if (drive_ != (value & 3)) { abortTransfer(); addressIndex_=0; }
@@ -284,6 +320,7 @@ private:
     int direction_=1;
     bool type1_=true, motor_=false, singleDensity_=false, multi_=false;
     const uint8_t* transfer_=nullptr;
+    uint8_t* writeHeader_=nullptr;
     bool ready() const { return inserted(drive_); }
     bool loadTrack() { return ready() && disks_[drive_].track(unsigned(cylinder_[drive_])*2 + side_, cache_); }
     void mediaChanged(unsigned drive) {
@@ -294,6 +331,9 @@ private:
         mounted_ &= uint8_t(~(1u << drive));
     }
     void clearTransfer() {
+        // An interrupted write only touched RAM. Discard the staging cache.
+        if (writeHeader_) cache_.invalidate();
+        writeHeader_=nullptr;
         transfer_=nullptr; pos_=length_=delay_=searchTicks_=0;
         multi_=false; finalStatus_=searchStatus_=0;
     }
@@ -302,7 +342,7 @@ private:
         // NOT READY is a live drive signal, not a sticky command error.
         uint8_t s=status_ & uint8_t(~NotReady);
         if (type1_) {
-            if (ready()) s |= Protect;
+            if (ready() && !writable(drive_)) s |= Protect;
             if (!cylinder_[drive_]) s |= Track0;
             if (ready() && motor_ && rotation_ < IndexTicks) s |= Index;
         } else if (delay_) s &= uint8_t(~Drq);
@@ -346,7 +386,13 @@ private:
             return;
         }
         if (hi==8 || hi==9) { multi_=hi==9; loadSector(); return; }
-        if (hi==0xa || hi==0xb || hi==0xf) { status_=Protect; return; }
+        if (hi==0xa || hi==0xb) {
+            if (!writable(drive_)) { status_=Protect; return; }
+            if ((v & 1) && !disks_[drive_].supportsDeletedWrite()) { status_=WriteFault; return; }
+            multi_=hi==0xb; loadSector(true); return;
+        }
+        // Formatting is not yet supported, even on writable images.
+        if (hi==0xf) { status_=Protect; return; }
         if (hi==0xc) { readAddress(); return; }
         // Raw Read Track (including address marks/gaps) is not implemented.
         status_=Rnf;
@@ -355,8 +401,8 @@ private:
         transfer_=p; length_=n; pos_=0; finalStatus_=finish;
         status_=Busy|Drq|(finish & Deleted); delay_=FirstDrqTicks;
     }
-    void loadSector() {
-        transfer_=nullptr; delay_=0; status_=Rnf;
+    void loadSector(bool writing = false) {
+        transfer_=nullptr; writeHeader_=nullptr; delay_=0; status_=Rnf;
         if (!loadTrack()) return;
         for (unsigned i=0; i<cache_.count; ++i) {
             const auto s=cache_.sector(i); const auto h=s.header;
@@ -364,7 +410,13 @@ private:
                 ((command_ & 2) && h[1]!=((command_>>3)&1))) continue;
             if (h[8]==0xa0) { status_=Rnf|Crc; continue; }
             if (h[8]==0xe0 || h[8]==0xf0 || !s.size()) continue;
-            begin(s.data(), s.size(), uint8_t((h[7]?Deleted:0)|(h[8]==0xb0?Crc:0)));
+            if (writing) {
+                // In-place writes cannot change the sector's physical length
+                // or create a missing data mark / repair a corrupt ID field.
+                if (h[3]>5 || s.size()!=(128u<<h[3]) || (h[8] && h[8]!=0xb0)) continue;
+                begin(s.data(), s.size(), 0);
+                writeHeader_=cache_.bytes+(h-cache_.bytes);
+            } else begin(s.data(), s.size(), uint8_t((h[7]?Deleted:0)|(h[8]==0xb0?Crc:0)));
             return;
         }
     }
@@ -391,22 +443,37 @@ private:
             begin(address_,sizeof address_,h[8]==0xa0?Crc:0); return;
         }
     }
+    void nextSector(bool writing) {
+        ++sector_;
+        loadSector(writing);
+        if (!transfer_) {
+            // Multiple-sector commands keep searching for the next ID until
+            // Force Interrupt or the record-not-found timeout.
+            searchStatus_=status_;
+            status_=Busy;
+            searchTicks_=SectorSearchTicks;
+        }
+    }
+    void writeData(uint8_t v) {
+        if (!(status_ & Busy)) { data_=v; return; }
+        if (!writeHeader_ || delay_) return;
+        data_=v;
+        writeHeader_[16+pos_++]=v;
+        if (pos_ != length_) return;
+        const bool ok=disks_[drive_].writeSector(cache_, writeHeader_, command_ & 1);
+        writeHeader_=nullptr; transfer_=nullptr;
+        if (!ok) cache_.invalidate();
+        status_=ok ? 0 : WriteFault;
+        if (ok && multi_) nextSector(true);
+        else clearTransfer();
+    }
     uint8_t readData() {
-        if (!transfer_ || delay_) return data_;
+        if (!transfer_ || writeHeader_ || delay_) return data_;
         data_=transfer_[pos_++];
         if (pos_==length_) {
             transfer_=nullptr; status_=finalStatus_;
             if (multi_ && !(status_ & Crc)) {
-                ++sector_;
-                loadSector();
-                if (!transfer_) {
-                    // A multiple read keeps searching for the next ID after
-                    // the last sector. IPL terminates it with Force Interrupt;
-                    // completing immediately would expose Type I status there.
-                    searchStatus_=status_;
-                    status_=Busy;
-                    searchTicks_=SectorSearchTicks;
-                }
+                nextSector(false);
             }
             else clearTransfer();
         }
