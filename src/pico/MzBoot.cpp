@@ -16,6 +16,7 @@
 #include "MzInput.h"
 #include "MzPackedVideo.h"
 #include "MzTapeBrowser.h"
+#include "MzNewDisk.h"
 #include "font8x8.h"
 
 namespace {
@@ -50,6 +51,10 @@ static unsigned selectedDrive = 0;
 static const char* browserStatus = "";
 static bool browserOpen = false, suppressGuest = false, restartTiming = false;
 static uint16_t oldBrowserKeys = 0;
+static bool newDiskOpen = false;
+static mz2000::NewDiskName newDiskName;
+static InputReport oldNamePs2, oldNameUsb;
+static const char* newDiskStatus = "";
 static char statsLine1[78] = "Collecting timing statistics...";
 static char statsLine2[78] = {};
 
@@ -222,6 +227,30 @@ TapeLoad loadDisk(const char* path, unsigned drive, mz2000::D88::Format format, 
     if (write && !machine.fdc().writable(drive)) return TapeLoad::ReadOnly;
     return TapeLoad::Ok;
 }
+// The new file is created exclusively while the existing disk is still
+// mounted. Do not eject or reset any drive on creation/write failure.
+using mz2000::CreateDisk;
+struct NewDiskFile {
+    FIL f;
+    mz2000::OpenNewDisk openNew(const char* path) {
+        const FRESULT result=f_open(&f,path,FA_WRITE | FA_CREATE_NEW);
+        if (result==FR_EXIST) return mz2000::OpenNewDisk::Exists;
+        return result==FR_OK ? mz2000::OpenNewDisk::Ok : mz2000::OpenNewDisk::IoError;
+    }
+    bool write(const uint8_t* data,unsigned size) {
+        UINT n=0;
+        return f_write(&f,data,size,&n)==FR_OK && n==size;
+    }
+    bool sync() { return f_sync(&f)==FR_OK; }
+    bool close() { return f_close(&f)==FR_OK; }
+    bool remove(const char* path) { return f_unlink(path)==FR_OK; }
+};
+CreateDisk createBlankDisk(const char* path,const char* name) {
+    // Keep FatFs' sector buffer off the core-0 stack (the generator and
+    // filename/path already use stack). Only the paused browser uses this.
+    static NewDiskFile file{};
+    return mz2000::BlankD88::create(file,path,name);
+}
 void openBrowser(const char* status = "");
 bool boot() {
     if (f_mount(&fs, "0:", 1) != FR_OK) {
@@ -243,7 +272,7 @@ bool boot() {
     machine.powerOn();
     cpu.reset();
     restartTiming = true;
-    openBrowser("Choose a program or Esc/F10 for original IPL");
+    openBrowser("Insert media or run DAT; Esc/F10 resumes original IPL");
     return true;
 }
 void render() {
@@ -311,6 +340,36 @@ void browserText(uint8_t slot, unsigned y, uint8_t color, const char* prefix, co
     }
     messageText(slot, y, color, line);
 }
+// The paused browser owns the free packed framebuffer until it is returned.
+// Stage the complete DAT before changing RAM, CPU or the mounted tape image.
+TapeLoad loadDat(const char* path) {
+    FIL f;
+    const FRESULT r = f_open(&f, path, FA_READ);
+    if (r == FR_NO_FILE || r == FR_NO_PATH) return TapeLoad::Missing;
+    if (r != FR_OK) return TapeLoad::IoError;
+    const auto size = f_size(&f);
+    static_assert(Machine::MaxDatSize <= sizeof frames[0]);
+    if (!size || size > Machine::MaxDatSize) {
+        f_close(&f);
+        return TapeLoad::Invalid;
+    }
+    uint8_t slot;
+    queue_remove_blocking(&freeFrames, &slot);
+    auto* data = reinterpret_cast<uint8_t*>(&frames[slot]);
+    UINT n = 0;
+    const bool readOK = f_read(&f, data, static_cast<UINT>(size), &n) == FR_OK && n == size;
+    const bool closeOK = f_close(&f) == FR_OK;
+    const bool loaded = readOK && closeOK && machine.loadDat(data, n);
+    // Do not publish the staged bytes as video. Browser redraw / closeBrowser
+    // reconstructs this slot; the front frame is never modified here.
+    machine.invalidateVideo();
+    statsDrawn[slot] = false;
+    queue_add_blocking(&freeFrames, &slot);
+    if (!loaded) return TapeLoad::IoError;
+    cpu.reset();
+    restartTiming = true;
+    return TapeLoad::Ok;
+}
 void drawBrowser() {
     uint8_t slot;
     // UI is paused; waiting for one free slot cannot stall guest time.
@@ -343,9 +402,28 @@ void drawBrowser() {
     if (!browser.count) messageText(slot, 56, 7, "(no matching entries)");
     browserText(slot, 168, 6, "", browserStatus);
     messageText(slot, 176, 7, "Up/Down PgUp/PgDn  Backspace: parent  R: refresh");
-    messageText(slot, 184, 7, "Enter: boot/open  Shift: insert only  Ctrl+Enter: disk RW");
-    messageText(slot, 192, 7, "1-4: drive  D: eject disk  E: eject tape  F11: reset  Esc/F10: return");
+    messageText(slot, 184, 7, "Enter: insert/open/run DAT  Shift+Enter: insert+reset  Ctrl: RW");
+    messageText(slot, 192, 7, "1-4: drive  N: new disk  D/E: eject disk/tape  F11: reset  Esc/F10");
     queue_add_blocking(&readyFrames, &slot);
+}
+void drawNewDisk() {
+    uint8_t slot;
+    queue_remove_blocking(&freeFrames,&slot);
+    statsDrawn[slot]=false;
+    std::memset(frames[slot],0,sizeof frames[slot]);
+    messageText(slot,0,7,"CREATE NEW DISK");
+    browserText(slot,16,7,"Dir: ",browser.path+2);
+    char drive[]="Drive: 1"; drive[7]=char('1'+selectedDrive);
+    messageText(slot,32,7,drive);
+    char line[79]; StatsWriter w(line);
+    w.text("Filename: "); w.text(newDiskName.text); w.put('_');
+    messageText(slot,56,6,line);
+    messageText(slot,80,7,"D88 / 2D / 320 KiB data / mount RW");
+    messageText(slot,96,7,"A-Z, 0-9, - and _; .d88 is appended automatically");
+    messageText(slot,112,7,"Existing files are never overwritten");
+    browserText(slot,152,6,"",newDiskStatus);
+    messageText(slot,184,7,"Enter: create and insert without reset   Esc/F10: cancel");
+    queue_add_blocking(&readyFrames,&slot);
 }
 void openBrowser(const char* status) {
     browserOpen = true;
@@ -371,7 +449,7 @@ bool anyGuestKey() {
 }
 enum BrowserKey : uint16_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
     Enter=32, Escape=64, Eject=128, Refresh=256, EjectDisk=512,
-    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192 };
+    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192, NewDisk=16384 };
 uint16_t browserKeys() {
     return (held(0x52) ? Up : 0) | (held(0x51) ? Down : 0) |
         (held(0x4b) ? PgUp : 0) | (held(0x4e) ? PgDown : 0) |
@@ -380,7 +458,8 @@ uint16_t browserKeys() {
         (held(0x08) ? Eject : 0) | (held(0x15) ? Refresh : 0) |
         (held(0x07) ? EjectDisk : 0) |
         (held(0x1e) ? Drive1 : 0) | (held(0x1f) ? Drive2 : 0) |
-        (held(0x20) ? Drive3 : 0) | (held(0x21) ? Drive4 : 0);
+        (held(0x20) ? Drive3 : 0) | (held(0x21) ? Drive4 : 0) |
+        (held(0x11) ? NewDisk : 0);
 }
 void handleBrowser(uint16_t edges) {
     if (!edges) return;
@@ -390,6 +469,11 @@ void handleBrowser(uint16_t edges) {
     if (edges & (Drive1 | Drive2 | Drive3 | Drive4)) {
         for (unsigned drive=0; drive<DriveCount; ++drive)
             if (edges & (Drive1 << drive)) { selectedDrive=drive; break; }
+    }
+    else if (edges & NewDisk) {
+        newDiskName.reset(); newDiskStatus=""; newDiskOpen=true;
+        oldNamePs2=ps2Report; oldNameUsb=usbReport; // do not type the opening N
+        drawNewDisk(); return;
     }
     else if (edges & Parent) scan = browser.parent();
     else if (edges & Refresh) scan = true;
@@ -413,18 +497,19 @@ void handleBrowser(uint16_t edges) {
             if (!browser.join(path, e.name)) browserStatus = "File path too long";
             else {
                 const bool disk = mz2000::TapeBrowser::diskName(e.name);
-                const bool reset = !(held(0xe1) || held(0xe5));
+                const bool dat = mz2000::TapeBrowser::datName(e.name);
+                const bool reset = held(0xe1) || held(0xe5);
                 const auto format = mz2000::TapeBrowser::rawDiskName(e.name) ?
                     mz2000::D88::Format::Raw2D : mz2000::TapeBrowser::dskName(e.name) ?
                     mz2000::D88::Format::Dsk : mz2000::D88::Format::D88;
                 const bool write = held(0xe0) || held(0xe4);
-                switch (disk ? loadDisk(path, selectedDrive, format, write) : loadTape(path)) {
+                switch (dat ? loadDat(path) : disk ? loadDisk(path, selectedDrive, format, write) : loadTape(path)) {
                 case TapeLoad::Ok:
-                    // Inserting a medium must not silently eject any other.
-                    // The original IPL chooses the boot medium and drive.
-                    closeBrowser(reset); return;
+                    // Normal insertion resumes the running guest. Only an
+                    // explicit Shift requests IPL reset; DAT already booted.
+                    closeBrowser(!dat && reset); return;
                 case TapeLoad::Missing: browserStatus = "File disappeared; R to refresh"; break;
-                case TapeLoad::Invalid: browserStatus = disk ? "Invalid D88/DSK/2D disk image" : "Invalid MZT/MZF or larger than 80 KiB"; break;
+                case TapeLoad::Invalid: browserStatus = dat ? "DAT must contain 1-64000 bytes" : disk ? "Invalid D88/DSK/2D disk image" : "Invalid MZT/MZF or larger than 80 KiB"; break;
                 case TapeLoad::IoError: browserStatus = "SD I/O failed; inspect mounted media above"; break;
                 case TapeLoad::Duplicate: browserStatus = "Disk image already mounted in another drive"; break;
                 case TapeLoad::ReadOnly: browserStatus = "Write protected/unsupported RW; use Enter for RO"; break;
@@ -434,6 +519,46 @@ void handleBrowser(uint16_t edges) {
     }
     if (scan && !readBrowserPage()) browserStatus = "Cannot read directory; R to retry or Backspace";
     drawBrowser();
+}
+void handleNewDisk(uint16_t edges, bool cancel) {
+    if (cancel || (edges & Escape)) {
+        newDiskOpen=false; drawBrowser(); return;
+    }
+    if (edges & Enter) {
+        char name[mz2000::NewDiskName::Capacity];
+        char path[mz2000::TapeBrowser::PathCapacity];
+        if (!newDiskName.filename(name)) newDiskStatus="Enter a name (1-48 letters, digits, - or _)";
+        else if (!browser.join(path,name)) newDiskStatus="File path too long";
+        else {
+            switch (createBlankDisk(path,name)) {
+            case CreateDisk::Exists: newDiskStatus="File already exists; choose another name"; break;
+            case CreateDisk::IoError: newDiskStatus="Cannot create/write disk on SD"; break;
+            case CreateDisk::Partial: newDiskStatus="SD failure; incomplete file may remain"; break;
+            case CreateDisk::Ok:
+                newDiskOpen=false;
+                if (loadDisk(path,selectedDrive,mz2000::D88::Format::D88,true)==TapeLoad::Ok) {
+                    closeBrowser(false); return;
+                }
+                // A complete file is kept even if subsequent mounting fails.
+                readBrowserPage(); browserStatus="Disk created, but mount failed; select it to retry";
+                drawBrowser(); return;
+            }
+        }
+        drawNewDisk();
+    } else {
+        const bool shift=held(0xe1)||held(0xe5);
+        const bool modified=held(0xe0)||held(0xe4)||held(0xe2)||held(0xe6)||held(0xe3)||held(0xe7);
+        bool changed=false;
+        if (!modified) {
+            auto edit=[&](uint8_t key) {
+                if (!oldNamePs2.has(key) && !oldNameUsb.has(key)) changed|=newDiskName.edit(key,shift);
+            };
+            for(auto k:ps2Report.keys) edit(k);
+            for(auto k:usbReport.keys) if(!ps2Report.has(k)) edit(k);
+        }
+        if (changed) { newDiskStatus=""; drawNewDisk(); }
+    }
+    oldNamePs2=ps2Report; oldNameUsb=usbReport;
 }
 void inputTick() {
     tuh_task();
@@ -454,6 +579,7 @@ void inputTick() {
         watchdog_reboot(0, 0, 0);
         while (true) tight_loop_contents();
     }
+    if (newDiskOpen) { handleNewDisk(edges,reloadEdge); return; }
     if (tapeMonitorEdge) {
         machine.setTapeMonitor(!machine.tapeMonitor());
         machine.releaseKeys();

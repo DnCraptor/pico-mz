@@ -58,5 +58,29 @@ int main() {
     m.out(0xe2, 0x0a); m.out(0xe2, 0x02);
     for (unsigned i=0; i<39999; ++i) m.tick();
     CHECK(!m.iplMode()); m.tick(); CHECK(m.iplMode() && m.takeReset() == Machine::Reset::Ipl);
+    // DAT boot is an explicit cold start in normal RAM, without synthetic
+    // cassette data. Failed validation must not alter a running program.
+    static uint8_t dat[Machine::MaxDatSize];
+    for (unsigned i=0; i<sizeof dat; ++i) dat[i]=uint8_t(i*17+3);
+    uint8_t tape[129]{}; tape[0x12]=1;
+    CHECK(m.tape().insert(tape,sizeof tape));
+    auto readDisk=[](void*,uint32_t,uint8_t* dst,unsigned n) { std::memset(dst,0,n); return true; };
+    CHECK(m.fdc().mount(readDisk,nullptr,mz2000::D88::RawSize,0,mz2000::D88::Format::Raw2D)==mz2000::D88::Mount::Ok);
+    CHECK(m.loadDat(dat,sizeof dat));
+    CHECK(!m.iplMode() && m.takeReset()==Machine::Reset::None);
+    CHECK(m.in(0xe0)==0xff && m.in(0xe2)==0x58 && m.in(0xe8)==0x13);
+    CHECK(m.tape().inserted() && !m.tape().playing() && m.fdc().inserted(0));
+    for (unsigned i=0;i<sizeof dat;++i) CHECK(m.read(uint16_t(i))==dat[i]);
+    CHECK(m.read(0xffff)==0);
+    m.write(0x8000,0x93); m.advance(177);
+    CHECK(!m.loadDat(nullptr,1) && !m.loadDat(dat,0) && !m.loadDat(dat,sizeof dat+1));
+    CHECK(m.read(0x8000)==0x93 && m.frameTick()==177 && !m.iplMode());
+    // Inserting and ejecting a second disk does not change guest RAM, raster
+    // phase, mapping or pending CPU reset; the first drive remains mounted.
+    CHECK(m.fdc().mount(readDisk,nullptr,mz2000::D88::RawSize,3,mz2000::D88::Format::Raw2D)==mz2000::D88::Mount::Ok);
+    m.fdc().eject(3);
+    CHECK(m.fdc().inserted(0) && m.read(0x8000)==0x93 && m.frameTick()==177);
+    CHECK(!m.iplMode() && m.takeReset()==Machine::Reset::None && m.tape().inserted());
+    m.powerOn(); CHECK(m.iplMode() && m.read(0)==rom[0] && m.fdc().inserted(0));
     std::puts("MZ-2000 machine tests passed");
 }

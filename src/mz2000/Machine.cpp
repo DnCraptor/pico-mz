@@ -24,6 +24,19 @@ void Machine::powerOn() {
     iplMode_ = true;
     reset_ = Reset::None;
 }
+bool Machine::loadDat(const uint8_t* data, size_t size) {
+    if (!data || !size || size > MaxDatSize) return false;
+    // Caller supplies separate, fully read storage. Leave mounted media
+    // connected; reset peripherals just as for a deliberate cold boot.
+    powerOn();
+    std::memcpy(ram_, data, size);
+    // IPL handoff defaults for MZ-2000 (MZ-2K Player, mz.js runFile).
+    // PC3/BST high, normal display, keyboard scan enabled, RAM visible.
+    pc_ = 0x58;
+    e8_ = 0x13;
+    iplMode_ = false;
+    return true;
+}
 Machine::Window MZ_HOT(window) Machine::window(uint16_t a) const {
     if (!(e8_ & 0x80) || a < 0xc000) return Window::Ram;
     if (!(e8_ & 0x40)) return Window::Graphics;

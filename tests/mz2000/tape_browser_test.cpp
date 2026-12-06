@@ -46,7 +46,14 @@ int main() {
     check(!TapeBrowser::diskName("../bad.d88"));
     check(!TapeBrowser::diskName("disk.d88.zip"));
     check(!TapeBrowser::tapeName("disk.D88"));
+    check(TapeBrowser::datName("MZ-1Z001.dat"));
+    check(TapeBrowser::datName("MZ-1Z002.DaT"));
+    check(!TapeBrowser::datName(".dat"));
+    check(!TapeBrowser::datName("../bad.dat"));
+    check(!TapeBrowser::datName("basic.dat.zip"));
     TapeBrowser b;
+    b.beginScan(); check(b.offer("MZ-1Z001.dat", false)); b.endScan();
+    check(b.count == 1 && std::string(b.entries[0].name) == "MZ-1Z001.dat");
     b.beginScan(); check(b.offer("disk.D88", false)); check(b.offer("disk.DsK", false)); b.endScan();
     check(b.count == 2 && std::string(b.entries[0].name) == "disk.D88" &&
           std::string(b.entries[1].name) == "disk.DsK");

@@ -37,5 +37,10 @@ int main() {
 #else
     if (delta!=0) return 1;
 #endif
-    std::puts("MZ-2000 CPU smoke, PIT sound, NST and slice timing tests passed");
+    // Execute the raw binary directly from 0000h, not through IPL or tape.
+    const uint8_t dat[] = {0x3e,0xa5,0x32,0x00,0x40,0x76};
+    if (!m.loadDat(dat,sizeof dat)) return 1;
+    cpu.reset(); cpu.run(1000);
+    if (m.iplMode() || m.read(0x4000)!=0xa5) return 1;
+    std::puts("MZ-2000 CPU smoke, PIT sound, NST, DAT and slice timing tests passed");
 }

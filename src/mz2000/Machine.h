@@ -20,6 +20,9 @@ public:
     // ROM storage is owned by the caller and must remain valid.
     void setRoms(const uint8_t* ipl, const uint8_t* font);
     void powerOn();
+    // Raw boot binary at 0000h; caller resets the CPU after success.
+    static constexpr unsigned MaxDatSize = Width * Height / 2; // one packed frame
+    bool loadDat(const uint8_t* data, size_t size);
     Tape& tape() { return tape_; }
     Fdc& fdc() { return fdc_; }
     // 2 KiB pages, including IPL aliasing and the text VRAM mirror.
