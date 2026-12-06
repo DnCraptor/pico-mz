@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <cstdint>
+
+namespace mz2000 {
+// Read-only D88 (one 2D disk). Cache one track; no per-sector SD reads.
+// D88 offsets and CHRN fields are stored in on-disk order; the inverted
+// MZ CPU bus is handled by Fdc, not by the image reader.
+class D88 {
+public:
+    static constexpr unsigned TrackCount = 164, HeaderSize = 0x2b0, CacheSize = 8192;
+    using Reader = bool (*)(void*, uint32_t, uint8_t*, unsigned);
+    enum class Mount { Ok, Invalid, IoError };
+    struct Sector {
+        const uint8_t* header;
+        const uint8_t* data() const { return header + 16; }
+        unsigned size() const { return le16(header + 14); }
+    };
+    void eject() { reader_ = nullptr; cached_ = TrackCount; count_ = 0; }
+    bool inserted() const { return reader_ != nullptr; }
+    Mount mount(Reader reader, void* context, uint32_t size) {
+        eject();
+        if (!reader || size < HeaderSize) return Mount::Invalid;
+        uint8_t h[HeaderSize];
+        if (!reader(context, 0, h, sizeof h)) return Mount::IoError;
+        // 2D only; a concatenated image is not silently truncated.
+        if (h[0x1b] != 0 || le32(h + 0x1c) != size) return Mount::Invalid;
+        bool any = false;
+        for (unsigned i = 0; i < TrackCount; ++i) {
+            const uint32_t o = le32(h + 0x20 + i * 4);
+            if (o && (o < HeaderSize || o > size - 16)) return Mount::Invalid;
+            offsets_[i] = o;
+            any |= o != 0;
+        }
+        if (!any) return Mount::Invalid;
+        for (unsigned i = 0; i < TrackCount; ++i) if (offsets_[i]) {
+            uint32_t end = size;
+            for (unsigned j = 0; j < TrackCount; ++j) if (i != j && offsets_[j]) {
+                if (offsets_[i] == offsets_[j]) return Mount::Invalid;
+                if (offsets_[j] > offsets_[i] && offsets_[j] < end) end = offsets_[j];
+            }
+            const uint32_t span = end - offsets_[i];
+            if (span < 16 || span > CacheSize) return Mount::Invalid;
+        }
+        size_ = size; context_ = context; reader_ = reader;
+        return Mount::Ok;
+    }
+    // Sector headers are validated on first use of the track. No pointer is
+    // returned for a malformed track; partial reads never become cache hits.
+    bool track(unsigned index) {
+        if (!inserted() || index >= TrackCount || !offsets_[index]) return false;
+        if (index == cached_) return true;
+        cached_ = TrackCount; count_ = 0;
+        const uint32_t start = offsets_[index];
+        uint32_t end = size_;
+        for (auto o : offsets_) if (o > start && o < end) end = o;
+        const unsigned span = end - start;
+        if (span > CacheSize || !reader_(context_, start, cache_, span)) return false;
+        const unsigned n = le16(cache_ + 4);
+        if (!n || n > span / 16) return false;
+        unsigned p = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            if (p > span - 16 || le16(cache_ + p + 4) != n) return false;
+            const unsigned len = le16(cache_ + p + 14);
+            if (len > span - p - 16) return false;
+            p += 16 + len;
+        }
+        count_ = n; cached_ = index;
+        return true;
+    }
+    unsigned count() const { return count_; }
+    Sector sector(unsigned index) const {
+        if (index >= count_) return {nullptr};
+        const uint8_t* p = cache_;
+        while (index--) p += 16 + le16(p + 14);
+        return {p};
+    }
+private:
+    static unsigned le16(const uint8_t* p) { return p[0] | (unsigned(p[1]) << 8); }
+    static uint32_t le32(const uint8_t* p) { return le16(p) | (uint32_t(le16(p+2)) << 16); }
+    Reader reader_ = nullptr;
+    void* context_ = nullptr;
+    uint32_t size_ = 0, offsets_[TrackCount]{};
+    unsigned cached_ = TrackCount, count_ = 0;
+    uint8_t cache_[CacheSize]{};
+};
+
+// MB8877, sector-level first implementation. Register bus D8..DB inverted;
+// DC drive/motor and DD side are direct CPU bits (MAME mz2000.cpp).
+// No rotation-dependent sector search or per-byte DRQ/lost-data deadline yet.
+// The first DRQ is delayed by 400 emulated T-states, as in MZ-2K Player.
+class Fdc {
+public:
+    enum Status : uint8_t { Busy=1, Drq=2, Index=2, Track0=4, Crc=8,
+        Rnf=16, Head=32, Deleted=32, Protect=64, NotReady=128 };
+    static constexpr unsigned FirstDrqTicks = 400, Revolution = 800000, IndexTicks = 16000;
+    static constexpr unsigned SectorSearchTicks = 5 * Revolution;
+    D88::Mount mount(D88::Reader reader, void* context, uint32_t size) {
+        reset(); return disk_.mount(reader, context, size);
+    }
+    void eject() { reset(); disk_.eject(); }
+    bool inserted() const { return disk_.inserted(); }
+    void reset() {
+        drive_=side_=track_=data_=command_=status_=addressIndex_=0;
+        sector_=1; direction_=1; type1_=true; motor_=singleDensity_=false;
+        for (auto& c : cylinder_) c=0;
+        rotation_=0; clearTransfer();
+    }
+    void advance(unsigned ticks) {
+        if (delay_) delay_ = ticks >= delay_ ? 0 : delay_ - ticks;
+        if (searchTicks_) {
+            if (ticks >= searchTicks_) {
+                status_=searchStatus_;
+                clearTransfer();
+            } else searchTicks_ -= ticks;
+        }
+        if (motor_ && inserted()) {
+            if (ticks >= Revolution) ticks %= Revolution;
+            rotation_ += ticks;
+            if (rotation_ >= Revolution) rotation_ -= Revolution;
+        }
+    }
+    uint8_t in(unsigned port) {
+        // With no mounted image, retain previous behavior (FDC absent).
+        if (!inserted()) return 0xff;
+        uint8_t v;
+        switch (port & 0xff) {
+        case 0xd8: v = status(); break;
+        case 0xd9: v = track_; break;
+        case 0xda: v = sector_; break;
+        case 0xdb: v = readData(); break;
+        default: return 0xff;
+        }
+        return uint8_t(~v);
+    }
+    void out(unsigned port, uint8_t value) {
+        if (!inserted()) return;
+        const uint8_t v = uint8_t(~value);
+        switch (port & 0xff) {
+        case 0xd8: command(v); break;
+        case 0xd9: if (!(status_ & Busy)) track_=v; break;
+        case 0xda: if (!(status_ & Busy)) sector_=v; break;
+        case 0xdb: if (!(status_ & Busy)) data_=v; break;
+        case 0xdc:
+            // Same approximation as MAME: DC bit 2 not decoded.
+            if (drive_ != (value & 3)) abortTransfer();
+            drive_=value & 3; motor_=(value & 0x80)!=0; break;
+        case 0xdd:
+            if (side_ != (value & 1)) abortTransfer();
+            side_=value & 1; break;
+        case 0xde:
+            if (singleDensity_ != bool(value & 1)) abortTransfer();
+            singleDensity_=value & 1; break;
+        }
+    }
+private:
+    D88 disk_;
+    uint8_t cylinder_[4]{}, drive_=0, side_=0, track_=0, sector_=1, data_=0;
+    uint8_t command_=0, status_=0, finalStatus_=0, address_[6]{};
+    unsigned addressIndex_=0, rotation_=0, delay_=0, pos_=0, length_=0;
+    unsigned searchTicks_=0;
+    uint8_t searchStatus_=0;
+    int direction_=1;
+    bool type1_=true, motor_=false, singleDensity_=false, multi_=false;
+    const uint8_t* transfer_=nullptr;
+    bool ready() const { return drive_ == 0 && inserted(); }
+    bool loadTrack() { return ready() && disk_.track(unsigned(cylinder_[drive_])*2 + side_); }
+    void clearTransfer() {
+        transfer_=nullptr; pos_=length_=delay_=searchTicks_=0;
+        multi_=false; finalStatus_=searchStatus_=0;
+    }
+    void abortTransfer() { if (status_ & Busy) { clearTransfer(); status_=Rnf; } }
+    uint8_t status() const {
+        uint8_t s=status_;
+        if (type1_) {
+            if (ready()) s |= Protect;
+            if (!cylinder_[drive_]) s |= Track0;
+            if (ready() && motor_ && rotation_ < IndexTicks) s |= Index;
+        } else if (delay_) s &= uint8_t(~Drq);
+        if (!ready()) s |= NotReady;
+        return s;
+    }
+    bool density(const uint8_t* h) const { return bool(h[6] & 0x40) == singleDensity_; }
+    bool verify() {
+        if (!loadTrack()) return false;
+        for (unsigned i=0; i<disk_.count(); ++i) {
+            const auto h=disk_.sector(i).header;
+            if (h[0]==track_ && density(h) && h[8]!=0xa0 && h[8]!=0xe0 && h[8]!=0xf0) return true;
+        }
+        return false;
+    }
+    void command(uint8_t v) {
+        const unsigned hi=v>>4;
+        if (hi==0xd) {
+            if (!(status_ & Busy)) type1_=true;
+            clearTransfer(); status_=0; return;
+        }
+        if (status_ & Busy) return;
+        command_=v; clearTransfer(); status_=0; type1_=hi<8;
+        if (!ready()) { status_=NotReady; return; }
+        if (type1_) {
+            int target=cylinder_[drive_];
+            if (hi==0) { target=0; track_=0; direction_=-1; }
+            else if (hi==1) { target+=int(data_)-int(track_); direction_=data_>=track_?1:-1; track_=data_; }
+            else {
+                if (hi>=4) direction_=hi<6?1:-1;
+                target+=direction_;
+                if (v & 0x10) {
+                    if (direction_>0 && track_!=255) ++track_;
+                    if (direction_<0 && track_!=0) --track_;
+                }
+            }
+            cylinder_[drive_]=uint8_t(target<0?0:target>81?81:target);
+            addressIndex_=0;
+            if (v & 8) status_|=Head;
+            if ((v & 4) && !verify()) status_|=Rnf;
+            return;
+        }
+        if (hi==8 || hi==9) { multi_=hi==9; loadSector(); return; }
+        if (hi==0xa || hi==0xb || hi==0xf) { status_=Protect; return; }
+        if (hi==0xc) { readAddress(); return; }
+        // Raw Read Track (including address marks/gaps) is not implemented.
+        status_=Rnf;
+    }
+    void begin(const uint8_t* p, unsigned n, uint8_t finish) {
+        transfer_=p; length_=n; pos_=0; finalStatus_=finish;
+        status_=Busy|Drq|(finish & Deleted); delay_=FirstDrqTicks;
+    }
+    void loadSector() {
+        transfer_=nullptr; delay_=0; status_=Rnf;
+        if (!loadTrack()) return;
+        for (unsigned i=0; i<disk_.count(); ++i) {
+            const auto s=disk_.sector(i); const auto h=s.header;
+            if (h[0]!=track_ || h[2]!=sector_ || !density(h) ||
+                ((command_ & 2) && h[1]!=((command_>>3)&1))) continue;
+            if (h[8]==0xa0) { status_=Rnf|Crc; continue; }
+            if (h[8]==0xe0 || h[8]==0xf0 || !s.size()) continue;
+            begin(s.data(), s.size(), uint8_t((h[7]?Deleted:0)|(h[8]==0xb0?Crc:0)));
+            return;
+        }
+    }
+    static uint16_t crcByte(uint16_t crc, uint8_t b) {
+        crc ^= uint16_t(b)<<8;
+        for (unsigned i=0;i<8;++i) crc=uint16_t((crc<<1)^((crc&0x8000)?0x1021:0));
+        return crc;
+    }
+    void readAddress() {
+        status_=Rnf;
+        if (!loadTrack()) return;
+        const unsigned n=disk_.count();
+        for (unsigned i=0;i<n;++i) {
+            const unsigned j=addressIndex_%n; addressIndex_=j+1;
+            const auto h=disk_.sector(j).header;
+            if (!density(h) || h[8]==0xe0) continue;
+            uint16_t crc=0xffff;
+            if (!singleDensity_) for (unsigned k=0;k<3;++k) crc=crcByte(crc,0xa1);
+            crc=crcByte(crc,0xfe);
+            for (unsigned k=0;k<4;++k) { address_[k]=h[k]; crc=crcByte(crc,h[k]); }
+            if (h[8]==0xa0) crc ^= 1; // D88 retains error flag, not original CRC bytes
+            address_[4]=uint8_t(crc>>8); address_[5]=uint8_t(crc);
+            sector_=h[0];
+            begin(address_,sizeof address_,h[8]==0xa0?Crc:0); return;
+        }
+    }
+    uint8_t readData() {
+        if (!transfer_ || delay_) return data_;
+        data_=transfer_[pos_++];
+        if (pos_==length_) {
+            transfer_=nullptr; status_=finalStatus_;
+            if (multi_ && !(status_ & Crc)) {
+                ++sector_;
+                loadSector();
+                if (!transfer_) {
+                    // A multiple read keeps searching for the next ID after
+                    // the last sector. IPL terminates it with Force Interrupt;
+                    // completing immediately would expose Type I status there.
+                    searchStatus_=status_;
+                    status_=Busy;
+                    searchTicks_=SectorSearchTicks;
+                }
+            }
+            else clearTransfer();
+        }
+        return data_;
+    }
+};
+}

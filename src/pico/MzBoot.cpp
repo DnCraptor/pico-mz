@@ -42,6 +42,9 @@ static bool showStats = false, oldStatsKey = false;
 static bool oldTapeMonitorKey = false;
 static mz2000::TapeBrowser browser;
 static char mountedTape[mz2000::TapeBrowser::PathCapacity]{};
+static char mountedDisk[mz2000::TapeBrowser::PathCapacity]{};
+static FIL diskFile;
+static bool diskFileOpen = false;
 static const char* browserStatus = "";
 static bool browserOpen = false, suppressGuest = false, restartTiming = false;
 static uint16_t oldBrowserKeys = 0;
@@ -161,6 +164,34 @@ TapeLoad loadTape(const char* path) {
     std::strcpy(mountedTape, path); // all callers use bounded paths or literals
     return TapeLoad::Ok;
 }
+// D88 reads are on core 0 only, on track-cache misses. No FatFs access
+// from the HDMI core, DMA handlers or the emulated T-state clock.
+bool diskReadAt(void* context, uint32_t offset, uint8_t* dst, unsigned size) {
+    auto* f = static_cast<FIL*>(context);
+    UINT n = 0;
+    return f_lseek(f, offset) == FR_OK && f_read(f, dst, size, &n) == FR_OK && n == size;
+}
+void ejectDisk() {
+    machine.fdc().eject();
+    if (diskFileOpen) { f_close(&diskFile); diskFileOpen = false; }
+    mountedDisk[0] = '\0';
+}
+TapeLoad loadDisk(const char* path) {
+    ejectDisk();
+    const FRESULT r = f_open(&diskFile, path, FA_READ);
+    if (r == FR_NO_FILE || r == FR_NO_PATH) return TapeLoad::Missing;
+    if (r != FR_OK) return TapeLoad::IoError;
+    diskFileOpen = true;
+    const uint64_t size = f_size(&diskFile);
+    if (size > UINT32_MAX) { ejectDisk(); return TapeLoad::Invalid; }
+    const auto result = machine.fdc().mount(diskReadAt, &diskFile, uint32_t(size));
+    if (result != mz2000::D88::Mount::Ok) {
+        ejectDisk();
+        return result == mz2000::D88::Mount::Invalid ? TapeLoad::Invalid : TapeLoad::IoError;
+    }
+    std::strcpy(mountedDisk, path);
+    return TapeLoad::Ok;
+}
 void openBrowser(const char* status = "");
 bool boot() {
     if (f_mount(&fs, "0:", 1) != FR_OK) {
@@ -257,16 +288,16 @@ void drawBrowser() {
     queue_remove_blocking(&freeFrames, &slot);
     statsDrawn[slot] = false;
     std::memset(frames[slot], 0, sizeof frames[slot]);
-    messageText(slot, 0, 7, "MZ-2000  /  CASSETTE BROWSER");
     browserText(slot, 8, 7, "Dir: ", browser.path + 2);
     browserText(slot, 16, 6, "Tape: ", mountedTape[0] ? mountedTape + 2 : "(empty)");
     char page[79];
     StatsWriter w(page);
-    w.text("Page "); w.number(browser.first / mz2000::TapeBrowser::Rows + 1);
+    w.text("MZ-2000 MEDIA  Page "); w.number(browser.first / mz2000::TapeBrowser::Rows + 1);
     if (browser.more) w.text(" +");
-    w.text("  FAT order  Ctrl+F8 tape audio: ");
+    w.text("  Ctrl+F8 tape audio: ");
     w.text(machine.tapeMonitor() ? "ON" : "OFF");
-    messageText(slot, 24, 7, page);
+    messageText(slot, 0, 7, page);
+    browserText(slot, 24, 6, "Disk 1: ", mountedDisk[0] ? mountedDisk + 2 : "(empty)");
     for (unsigned i = 0; i < browser.count; ++i) {
         const auto& e = browser.entries[i];
         const bool selected = i == browser.selected;
@@ -276,8 +307,8 @@ void drawBrowser() {
     if (!browser.count) messageText(slot, 32, 7, "(no matching entries)");
     browserText(slot, 168, 6, "", browserStatus);
     messageText(slot, 176, 7, "Up/Down PgUp/PgDn  Backspace: parent  R: refresh");
-    messageText(slot, 184, 7, "Enter: boot/open dir  Shift+Enter: insert only  E: eject");
-    messageText(slot, 192, 7, "Esc/F10: return without reset");
+    messageText(slot, 184, 7, "Enter: boot/open dir  Shift+Enter: insert only");
+    messageText(slot, 192, 7, "E: eject tape  D: eject disk  Esc/F10: return");
     queue_add_blocking(&readyFrames, &slot);
 }
 void openBrowser(const char* status) {
@@ -303,13 +334,14 @@ bool anyGuestKey() {
     return false;
 }
 enum BrowserKey : uint16_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
-    Enter=32, Escape=64, Eject=128, Refresh=256 };
+    Enter=32, Escape=64, Eject=128, Refresh=256, EjectDisk=512 };
 uint16_t browserKeys() {
     return (held(0x52) ? Up : 0) | (held(0x51) ? Down : 0) |
         (held(0x4b) ? PgUp : 0) | (held(0x4e) ? PgDown : 0) |
         (held(0x2a) || held(0x50) ? Parent : 0) |
         (held(0x28) || held(0x58) ? Enter : 0) | (held(0x29) ? Escape : 0) |
-        (held(0x08) ? Eject : 0) | (held(0x15) ? Refresh : 0);
+        (held(0x08) ? Eject : 0) | (held(0x15) ? Refresh : 0) |
+        (held(0x07) ? EjectDisk : 0);
 }
 void handleBrowser(uint16_t edges) {
     if (!edges) return;
@@ -319,6 +351,7 @@ void handleBrowser(uint16_t edges) {
     if (edges & Parent) scan = browser.parent();
     else if (edges & Refresh) scan = true;
     else if (edges & Eject) { ejectTape(); closeBrowser(false); return; }
+    else if (edges & EjectDisk) { ejectDisk(); closeBrowser(false); return; }
     else if (edges & PgUp) scan = browser.prevPage();
     else if (edges & PgDown) scan = browser.nextPage();
     else if (edges & Up) {
@@ -336,11 +369,17 @@ void handleBrowser(uint16_t edges) {
             char path[mz2000::TapeBrowser::PathCapacity];
             if (!browser.join(path, e.name)) browserStatus = "File path too long";
             else {
-                switch (loadTape(path)) {
-                case TapeLoad::Ok: closeBrowser(!(held(0xe1) || held(0xe5))); return;
+                const bool disk = mz2000::TapeBrowser::diskName(e.name);
+                const bool reset = !(held(0xe1) || held(0xe5));
+                switch (disk ? loadDisk(path) : loadTape(path)) {
+                case TapeLoad::Ok:
+                    // A boot request selects only that medium; insert-only
+                    // preserves the other medium for disk/tape utilities.
+                    if (reset) { if (disk) ejectTape(); else ejectDisk(); }
+                    closeBrowser(reset); return;
                 case TapeLoad::Missing: browserStatus = "File disappeared; R to refresh"; break;
-                case TapeLoad::Invalid: browserStatus = "Invalid MZT/MZF or larger than 80 KiB"; break;
-                case TapeLoad::IoError: browserStatus = "SD read failed; inspect Tape above"; break;
+                case TapeLoad::Invalid: browserStatus = disk ? "Invalid D88 (2D, one disk, track <= 8 KiB)" : "Invalid MZT/MZF or larger than 80 KiB"; break;
+                case TapeLoad::IoError: browserStatus = "SD read failed; inspect mounted media above"; break;
                 }
             }
         }

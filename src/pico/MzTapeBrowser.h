@@ -28,6 +28,13 @@ public:
         return lower(name[len - 3]) == 'm' && lower(name[len - 2]) == 'z' &&
             (lower(name[len - 1]) == 't' || lower(name[len - 1]) == 'f');
     }
+    static bool diskName(const char* name) {
+        if (!validName(name)) return false;
+        const size_t len = std::strlen(name);
+        if (len <= 4 || name[len - 4] != '.') return false;
+        const char c = name[len - 3];
+        return (c == 'd' || c == 'D') && name[len - 2] == '8' && name[len - 1] == '8';
+    }
     bool join(char (&dst)[PathCapacity], const char* name) const {
         if (!validName(name)) return false;
         const size_t a = std::strlen(path), b = std::strlen(name);
@@ -53,7 +60,7 @@ public:
     void beginScan() { count = 0; more = false; skipped_ = 0; }
     // Return false once one additional matching entry proves there is a next page.
     bool offer(const char* name, bool directory) {
-        if (directory ? !validName(name) : !tapeName(name)) return true;
+        if (directory ? !validName(name) : !(tapeName(name) || diskName(name))) return true;
         if (skipped_ < first) { ++skipped_; return true; }
         if (count == Rows) { more = true; return false; }
         std::strcpy(entries[count].name, name);

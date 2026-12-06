@@ -16,6 +16,7 @@ void Machine::powerOn() {
     releaseKeys();
     invalidateVideo();
     tape_.rewind();
+    fdc_.reset();
     pit_.reset();
     beeper_.reset();
     pa_ = 0xff; pc_ = e8_ = f4_ = f6_ = f7_ = 0; f5_ = 7;
@@ -102,6 +103,7 @@ uint8_t MZ_HOT(keyboard) Machine::keyboard() const {
 }
 uint8_t MZ_HOT(in) Machine::in(uint16_t port) {
     switch (port & 0xff) {
+    case 0xd8: case 0xd9: case 0xda: case 0xdb: return fdc_.in(port);
     case 0xe0: return pa_;
     case 0xe1: return uint8_t(tape_.portB() | ((keys_[3] & 0x80) ? 0 : 0x80) | (blanking() ? 1 : 0));
     case 0xe2: return pc_;
@@ -123,6 +125,8 @@ void MZ_HOT(setPC) Machine::setPC(uint8_t v) {
 }
 void MZ_HOT(out) Machine::out(uint16_t port, uint8_t v) {
     switch (port & 0xff) {
+    case 0xd8: case 0xd9: case 0xda: case 0xdb:
+    case 0xdc: case 0xdd: case 0xde: fdc_.out(port, v); break;
     case 0xe0:
         tape_.controls(pa_, v);
         if ((pa_ ^ v) & 0x10) invalidateVideo();
@@ -152,6 +156,7 @@ void MZ_HOT(tick) Machine::tick() {
         if (beeper_.tick(speaker(), sample, tapeMonitor_ && tape_.readData())) audioSink_(sample);
     }
     tape_.tick();
+    if (fdc_.inserted()) fdc_.advance(1);
     pit_.tick();
     if (++phase_ == FrameTicks) phase_ = 0;
     if (bstTicks_ && --bstTicks_ == 0) {
@@ -170,6 +175,7 @@ void MZ_HOT(advance) Machine::advance(unsigned ticks) {
         tape_.advanceTicks(ticks);
         if (audioSink_) beeper_.advance(ticks, speaker(), audioSink_);
     }
+    if (fdc_.inserted()) fdc_.advance(ticks);
     pit_.advance(ticks);
     if (bstTicks_) {
         if (ticks >= bstTicks_) {

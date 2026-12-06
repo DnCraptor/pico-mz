@@ -5,6 +5,7 @@
 #include "Tape.h"
 #include "Pit8253.h"
 #include "Beeper.h"
+#include "Fdc.h"
 
 namespace mz2000 {
 class Machine {
@@ -20,6 +21,7 @@ public:
     void setRoms(const uint8_t* ipl, const uint8_t* font);
     void powerOn();
     Tape& tape() { return tape_; }
+    Fdc& fdc() { return fdc_; }
     // 2 KiB pages, including IPL aliasing and the text VRAM mirror.
     // VRAM writes must go through write() for dirty tracking.
     struct MemoryPage { const uint8_t* read; uint8_t* write; bool contended; };
@@ -70,6 +72,7 @@ private:
     void setPC(uint8_t value);
     uint8_t keyboard() const;
     Tape tape_;
+    Fdc fdc_;
     Pit8253 pit_;
     Beeper beeper_;
     AudioSink audioSink_ = nullptr;

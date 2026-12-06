@@ -29,7 +29,15 @@ int main() {
     check(!TapeBrowser::tapeName("0:bad.mzf"));
     check(!TapeBrowser::validName(""));
     check(!TapeBrowser::validName(".."));
+    check(TapeBrowser::diskName("disk.D88"));
+    check(TapeBrowser::diskName("long disk.d88"));
+    check(!TapeBrowser::diskName(".d88"));
+    check(!TapeBrowser::diskName("../bad.d88"));
+    check(!TapeBrowser::diskName("disk.d88.zip"));
+    check(!TapeBrowser::tapeName("disk.D88"));
     TapeBrowser b;
+    b.beginScan(); check(b.offer("disk.D88", false)); b.endScan();
+    check(b.count == 1 && std::string(b.entries[0].name) == "disk.D88");
     check(!b.parent());
     scan(b, 99);
     check(b.count == 17 && b.more && b.entries[0].directory);
