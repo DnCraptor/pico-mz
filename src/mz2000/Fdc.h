@@ -57,27 +57,53 @@ public:
         if (size < HeaderSize) return Mount::Invalid;
         uint8_t h[HeaderSize];
         if (!reader(context, 0, h, sizeof h)) return Mount::IoError;
-        // 2D only; a concatenated image is not silently truncated.
-        if (h[0x1b] != 0 || le32(h + 0x1c) != size) return Mount::Invalid;
+        // 2D and 2DD use the same logical CHRN/track layout here. Keep
+        // the declared disk boundary separate from the physical file size:
+        // some dumps have redundant trailing tracks or another disk appended.
+        // Only the first declared disk is exposed; such files stay read-only.
+        const uint32_t diskSize = le32(h + 0x1c);
+        if ((h[0x1b] != 0 && h[0x1b] != 0x10) ||
+            diskSize < HeaderSize || diskSize > size) return Mount::Invalid;
+        const bool trailing = diskSize != size;
         bool any = false;
         for (unsigned i = 0; i < TrackCount; ++i) {
             const uint32_t o = le32(h + 0x20 + i * 4);
-            if (o && (o < HeaderSize || o > size - 16)) return Mount::Invalid;
+            if (o && (o < HeaderSize || o > diskSize - 16)) return Mount::Invalid;
             offsets_[i] = o;
             any |= o != 0;
         }
         if (!any) return Mount::Invalid;
         for (unsigned i = 0; i < TrackCount; ++i) if (offsets_[i]) {
-            uint32_t end = size;
+            uint32_t end = diskSize;
             for (unsigned j = 0; j < TrackCount; ++j) if (i != j && offsets_[j]) {
                 if (offsets_[i] == offsets_[j]) return Mount::Invalid;
                 if (offsets_[j] > offsets_[i] && offsets_[j] < end) end = offsets_[j];
             }
             const uint32_t span = end - offsets_[i];
             if (span < 16 || span > CacheSize) return Mount::Invalid;
+            // Before accepting extra file bytes, verify that the final track
+            // fits entirely inside the declared boundary. A truncated sector
+            // must not be mistaken for a legitimate trailing-data dump.
+            if (trailing && end == diskSize) {
+                uint8_t sh[16];
+                uint32_t pos = offsets_[i];
+                unsigned count = 0;
+                for (unsigned k = 0; k == 0 || k < count; ++k) {
+                    if (diskSize-pos < sizeof sh) return Mount::Invalid;
+                    if (!reader(context,pos,sh,sizeof sh)) return Mount::IoError;
+                    if (!k) {
+                        count = le16(sh+4);
+                        if (!count || count > span/16) return Mount::Invalid;
+                    }
+                    const unsigned len = le16(sh+14);
+                    if (le16(sh+4) != count || len > diskSize-pos-sizeof sh)
+                        return Mount::Invalid;
+                    pos += sizeof sh + len;
+                }
+            }
         }
-        size_ = size; context_ = context; reader_ = reader;
-        if (!h[0x1a]) writer_ = writer; // D88 image write-protect byte
+        size_ = diskSize; context_ = context; reader_ = reader;
+        if (!h[0x1a] && !trailing) writer_ = writer; // protect ambiguous containers
         return Mount::Ok;
     }
     // Sector headers are validated on first use of the track. No pointer is

@@ -90,6 +90,25 @@ int main() {
     // failed SD read, oversized tracks. No stale data from a previous cache.
     Image bad=im; bad.put32(0x1c,bad.bytes.size()-1);
     CHECK(m.fdc().mount(Image::read,&bad,bad.bytes.size())==D88::Mount::Invalid);
+    // 2DD and padded D88 (DISK MONITOR-style): only the declared disk
+    // is visible, regardless of the size of the physical file tail.
+    bad=im; bad.bytes[0x1b]=0x10;
+    CHECK(m.fdc().mount(Image::read,&bad,bad.bytes.size())==D88::Mount::Ok);
+    const auto declared=bad.bytes.size();
+    bad.bytes.resize(declared+43520,0xff);
+    const auto noWrite=[](void*,uint32_t,const uint8_t*,unsigned)->bool {
+        CHECK(false); return false;
+    };
+    CHECK(m.fdc().mount(Image::read,&bad,bad.bytes.size(),0,D88::Format::D88,noWrite)==D88::Mount::Ok);
+    CHECK(!m.fdc().writable(0));
+    m.out(0xdd,0); m.out(0xde,1); out(0xdb,1); cmd(0x10);
+    out(0xda,1); cmd(0x80); wait(); data(2,1); CHECK(status()==0);
+    out(0xdb,2); cmd(0x10); out(0xda,1); cmd(0x80); CHECK(status()==Fdc::Rnf);
+    m.out(0xde,0); cmd(0x00);
+    bad.put32(0x20+3*4,declared); // trailing data cannot become a track
+    CHECK(m.fdc().mount(Image::read,&bad,bad.bytes.size())==D88::Mount::Invalid);
+    bad=im; bad.put32(0x1c,bad.bytes.size()+1);
+    CHECK(m.fdc().mount(Image::read,&bad,bad.bytes.size())==D88::Mount::Invalid);
     bad=im; bad.put32(0x20,0x10);
     CHECK(m.fdc().mount(Image::read,&bad,bad.bytes.size())==D88::Mount::Invalid);
     bad=im; bad.put32(0x24,D88::HeaderSize);
