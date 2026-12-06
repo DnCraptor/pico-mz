@@ -73,6 +73,7 @@ public:
         return dirty;
     }
 private:
+    friend class MachineCoreState;
     enum class Window : uint8_t { Ram, Text, Graphics };
     Window window(uint16_t address) const;
     void setPC(uint8_t value);

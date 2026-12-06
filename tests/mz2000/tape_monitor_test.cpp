@@ -21,6 +21,55 @@ static void span(unsigned n) {
     CHECK(a==b);
 }
 static void clear() { a.clear(); b.clear(); c.clear(); }
+// WDATA is audible only while recording, not while merely arming REC.
+// Use the actual PPI/BSR controls and compare both CPU timing paths with
+// a constant-level PCM oracle; PB6 must remain an input (silent during REC).
+static void testRecordingMonitor() {
+    static uint8_t media[3][384];
+    Machine* machines[]={&slow,&fast,&silent};
+    for(unsigned i=0;i<3;++i) {
+        machines[i]->powerOn();
+        CHECK(machines[i]->tape().blank(media[i],sizeof media[i]));
+        machines[i]->setTapeMonitor(i!=2);
+    }
+    clear();
+    mz2000::Beeper oracle, mutedOracle;
+    std::vector<int16_t> expected, muted;
+    auto out=[&](uint8_t port,uint8_t value) {
+        for(auto* machine:machines) machine->out(port,value);
+    };
+    auto button=[&](uint8_t bit) {
+        out(0xe0,uint8_t(0xff & ~bit)); out(0xe0,0xff);
+    };
+    auto check=[&](unsigned ticks,bool audible,bool speaker=false) {
+        span(ticks); silent.advance(ticks);
+        oracle.advance(ticks,speaker,[&](int16_t v){expected.push_back(v);},audible);
+        mutedOracle.advance(ticks,speaker,[&](int16_t v){muted.push_back(v);});
+        CHECK(a==expected && c==muted);
+        for(auto* machine:machines) CHECK(!(machine->in(0xe1)&0x40));
+        clear(); expected.clear(); muted.clear();
+    };
+    out(0xe3,0x0c); // REC armed
+    out(0xe3,0x0f); // WDATA high, motor stopped
+    check(4000,false);
+    button(4);
+    for(auto* machine:machines) CHECK(machine->tape().recording());
+    check(667,true); // high at start of REC
+    out(0xe3,0x0e); check(660,false);
+    out(0xe3,0x0f); check(1332,true);
+    out(0xe3,0x0e); check(1330,false);
+    // Direct port C write, including the ordinary PC2 speaker.
+    out(0xe2,0x84); check(667,true,true);
+    slow.setTapeMonitor(false); fast.setTapeMonitor(false);
+    check(660,false,true);
+    slow.setTapeMonitor(true); fast.setTapeMonitor(true);
+    out(0xe2,0x04); check(660,false,true);
+    out(0xe2,0x84); check(667,true,true);
+    button(8); // STOP while WDATA is high
+    for(auto* machine:machines) CHECK(!machine->tape().recording());
+    check(4000,false,true);
+    out(0xe2,0x80); check(4000,false);
+}
 int main() {
     std::array<uint8_t,384> image{};
     image[0x13]=1;
@@ -63,5 +112,6 @@ int main() {
     slow.tape().eject(); fast.tape().eject();
     slow.powerOn(); fast.powerOn(); span(4000000);
     CHECK(a.size()==48000); for(auto v:a) CHECK(v==0);
+    testRecordingMonitor();
     std::puts("MZ-2000 tape monitor tests passed");
 }

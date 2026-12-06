@@ -5,7 +5,7 @@
 #include "TapeRecorder.h"
 
 namespace mz2000 {
-// Multi-record MZT/MZF cassette. SD images are RO; RAM media are append-only.
+// Multi-record MZT/MZF cassette. File media use bounded I/O caches.
 // All positions are in emulated Z80 T-states; no pre-expanded pulse buffer.
 // Pulse format: nezipop/mzplayer js/tape.js, see stage1 MIT notice.
 class Tape {
@@ -31,7 +31,47 @@ public:
         program = {size, uint16_t(load), uint16_t(entry)};
         return true;
     }
-    const uint8_t* firstHeader() const { return count_ ? image_ : nullptr; }
+    const uint8_t* firstHeader() const { return count_ ? (reader_ ? firstHeader_ : image_) : nullptr; }
+    bool readFirstBody(uint8_t* dst,unsigned n) {
+        if (!count_ || n!=bodySize(firstHeader())) return false;
+        return readAt(HeaderSize,dst,n);
+    }
+    using Reader=TapeRecorder::Reader;
+    using Writer=TapeRecorder::Writer;
+    using Resize=bool (*)(void*,uint32_t);
+    using Sync=bool (*)(void*);
+    static constexpr unsigned MaxRecords=MaxSize/(HeaderSize+1);
+    enum class Mount { Ok, Invalid, IoError };
+    // Caller keeps the file open. An empty file is a blank cassette.
+    // Validate every record and compute checksums in bounded chunks.
+    Mount insertFile(void* context,Reader read,uint32_t size,Writer write=nullptr,
+                     Resize resize=nullptr,Sync sync=nullptr) {
+        eject();
+        if (!read || (write && (!resize || !sync))) return Mount::IoError;
+        context_=context; reader_=read; writer_=write; resize_=resize; sync_=sync;
+        imageSize_=size;
+        uint32_t pos=0; unsigned count=0;
+        uint8_t header[HeaderSize];
+        while (pos<size) {
+            if (count==MaxRecords || size-pos<=HeaderSize) { eject(); return Mount::Invalid; }
+            if (!readAt(pos,header,sizeof header)) { eject(); return Mount::IoError; }
+            const unsigned body=bodySize(header);
+            if (!body || body>size-pos-HeaderSize) { eject(); return Mount::Invalid; }
+            if (!count) for(unsigned i=0;i<HeaderSize;++i) firstHeader_[i]=header[i];
+            uint16_t sum=0;
+            for(unsigned done=0;done<body;) {
+                unsigned n=body-done; if(n>sizeof cache_) n=sizeof cache_;
+                if(!readAt(pos+HeaderSize+done,cache_,n)) { eject(); return Mount::IoError; }
+                sum=uint16_t(sum+checksum(cache_,n)); done+=n;
+            }
+            records_[count++]={pos,checksum(header,sizeof header),sum,uint16_t(body)};
+            pos+=HeaderSize+body;
+        }
+        count_=count; inserted_=true; rewind(); return Mount::Ok;
+    }
+    bool fileCassette() const { return reader_!=nullptr; }
+    bool writable() const { return writableImage_ || (writer_ && !ioFault_); }
+    bool ioFault() const { return ioFault_; }
     // The first file was consumed by direct loading. Stop at the beginning
     // of its trailing gap (or EOT for a single-file tape), not at its leader.
     void consumeFirstRecord() {
@@ -51,7 +91,7 @@ public:
             const unsigned body = bodySize(data + pos);
             if (!body || body > size - pos - HeaderSize) return false;
             records_[count++] = {uint32_t(pos), checksum(data + pos, HeaderSize),
-                checksum(data + pos + HeaderSize, body)};
+                checksum(data + pos + HeaderSize, body),uint16_t(body)};
             pos += HeaderSize + body;
         }
         image_ = data;
@@ -84,13 +124,16 @@ public:
         }
     }
     void eject() {
+        if (recording_) stopRecording(true);
+        reader_=nullptr; writer_=nullptr; resize_=nullptr; sync_=nullptr; context_=nullptr;
+        ioFault_=false; cacheLen_=0;
         inserted_ = false; image_ = nullptr; count_ = record_ = 0;
         writableImage_=nullptr; capacity_=imageSize_=0; dirty_=recording_=recArmed_=wdata_=false;
         recordResult_=TapeRecorder::Result::Idle;
         mode_ = Mode::Stop; seg_ = End; offset_ = index_ = 0; apssPending_ = 0;
     }
     void rewind() {
-        if (recording_) { recording_=false; recordResult_=TapeRecorder::Result::Invalid; }
+        if (recording_) stopRecording(true);
         recArmed_=wdata_=false;
         lines_ = 0xff;
         apssPending_ = 0;
@@ -111,19 +154,22 @@ public:
         return (playing() || mode_ == Mode::SearchForward || mode_ == Mode::SearchRewind) &&
             !atEnd() && offset_ < high_;
     }
-    // The emulator's optional tape audio remains silent during all winding.
-    bool monitorData() const { return playing() && !atEnd() && offset_ < high_; }
+    // Monitor WDATA during REC and RDATA during PLAY. Winding stays silent;
+    // do not expose WDATA to the guest PB6 input.
+    bool monitorData() const {
+        return recording_ ? wdata_ : playing() && !atEnd() && offset_ < high_;
+    }
     uint8_t portB() const {
-        if (!inserted_) return 0x38;
-        // RAM media permit append only at EOT. A blank/appendable tape has
+        if (!inserted_ || ioFault_) return 0x38;
+        // Writable media permit append only at EOT. A blank/appendable tape has
         // more physical tape left even though there are no more MZT records.
-        const bool appendable = ramCassette() && atEnd() && capacity_-imageSize_ >= HeaderSize+1;
+        const bool appendable = writable() && atEnd() && count_<MaxRecords && available()>=HeaderSize+1;
         return uint8_t((appendable ? 0 : 0x10) | ((!atEnd() || appendable) ? 8 : 0) |
                        (readData() ? 0x40 : 0));
     }
     void controls(uint8_t old, uint8_t value) {
         lines_ = value;
-        if (!inserted_) return;
+        if (!inserted_ || ioFault_) return;
         // Buttons act on release, but APSS preparation belongs to the press.
         // BASIC writes 7Fh (prepare), FDh (FF pressed, PA7 released), FFh.
         // Preserve the intent even though PA7 is already high on release.
@@ -135,13 +181,16 @@ public:
         apssPending_ &= uint8_t(~rose);
         if (rose & 8) { stopRecording(); apssPending_ = 0; mode_ = Mode::Stop; return; }
         if (recording_ && (rose & 3)) stopRecording();
+        if (ioFault_) return;
         if (rose & 1) startRewind((search & 1) != 0);
         else if (rose & 2) mode_ = atEnd() ? Mode::Stop :
             (search & 2) ? Mode::SearchForward : Mode::Forward;
         if (rose & 4) {
             if (recording_) return;
-            if (recArmed_ && ramCassette() && atEnd()) {
-                recorder_.begin(writableImage_+imageSize_,capacity_-imageSize_,wdata_);
+            if (recArmed_ && writable() && atEnd() && count_<MaxRecords && available()>=HeaderSize+1) {
+                if (writer_) recorder_.beginFile(context_,reader_,writer_,imageSize_,available(),wdata_);
+                else recorder_.begin(writableImage_+imageSize_,available(),wdata_);
+                cacheLen_=0;
                 recording_=true; recordResult_=TapeRecorder::Result::Active; mode_=Mode::Stop;
             } else mode_ = atEnd() ? Mode::Stop : Mode::Play;
         }
@@ -166,7 +215,7 @@ public:
     // PLAY splits at both edges of each pulse; seeking is silent, including the
     // tick on which a seek ends and automatic playback starts.
     template<class Sink> void advanceMonitored(unsigned ticks, Sink sink) {
-        if (recording_) { recorder_.advance(ticks); sink(ticks,false); return; }
+        if (recording_) { sink(ticks, wdata_); recorder_.advance(ticks); return; }
         while (ticks) {
             if (mode_ == Mode::Stop) { sink(ticks, false); return; }
             if (mode_ == Mode::Play) {
@@ -200,15 +249,40 @@ public:
 private:
     enum class Mode : uint8_t { Stop, Play, Forward, Rewind, SearchForward, SearchRewind };
     struct Segment {
-        const uint8_t* data;
+        uint32_t data; // byte offset in image; UINT32_MAX for fixed pulses
         uint32_t pulses;
         unsigned bytes;
         uint16_t sum;
         bool bit;
     };
     static constexpr unsigned DataSegments = 14, End = 15;
-    struct Record { uint32_t offset; uint16_t headerSum, bodySum; };
-    Record records_[MaxSize / (HeaderSize + 1)]{};
+    struct Record { uint32_t offset; uint16_t headerSum, bodySum, body; };
+    Record records_[MaxRecords]{};
+    void* context_=nullptr;
+    Reader reader_=nullptr; Writer writer_=nullptr; Resize resize_=nullptr; Sync sync_=nullptr;
+    bool ioFault_=false;
+    uint8_t cache_[512]{}, firstHeader_[HeaderSize]{};
+    uint32_t cachePos_=0; unsigned cacheLen_=0;
+    unsigned available() const { return writer_ ? UINT32_MAX-imageSize_ : capacity_-imageSize_; }
+    bool readAt(uint32_t pos,uint8_t* dst,unsigned n) const {
+        if (pos>imageSize_ || n>imageSize_-pos) return false;
+        if (reader_) return reader_(context_,pos,dst,n);
+        for(unsigned i=0;i<n;++i) dst[i]=image_[pos+i];
+        return true;
+    }
+    bool byteAt(uint32_t pos,uint8_t& v) {
+        if (!reader_) { v=image_[pos]; return true; }
+        if (!cacheLen_ || pos<cachePos_ || pos-cachePos_>=cacheLen_) {
+            cachePos_=pos & ~uint32_t(511);
+            cacheLen_=imageSize_-cachePos_;
+            if(cacheLen_>sizeof cache_) cacheLen_=sizeof cache_;
+            if(!readAt(cachePos_,cache_,cacheLen_)) {
+                cacheLen_=0; ioFault_=true; mode_=Mode::Stop;
+                recordResult_=TapeRecorder::Result::IoError; return false;
+            }
+        }
+        v=cache_[pos-cachePos_]; return true;
+    }
     Segment segments_[End]{};
     const uint8_t* image_ = nullptr;
     unsigned count_ = 0, record_ = 0;
@@ -217,15 +291,29 @@ private:
     TapeRecorder recorder_;
     TapeRecorder::Result recordResult_ = TapeRecorder::Result::Idle;
     bool dirty_=false, recording_=false, recArmed_=false, wdata_=false;
-    void stopRecording() {
+    void stopRecording(bool abort=false) {
         if (!recording_) return;
         recording_=false;
-        recordResult_=recorder_.finish();
-        if (recordResult_ != TapeRecorder::Result::Complete) return;
-        const uint8_t* p=image_+imageSize_;
-        records_[count_++]={imageSize_,checksum(p,HeaderSize),checksum(p+HeaderSize,bodySize(p))};
-        imageSize_+=recorder_.size();
-        loadRecord(count_-1); seg_=End; index_=offset_=0; dirty_=true;
+        recordResult_=abort ? TapeRecorder::Result::Invalid : recorder_.finish();
+        if (writer_) {
+            if (recordResult_==TapeRecorder::Result::Complete) {
+                // Read the first header before publishing a new tape; it is
+                // not yet part of the committed imageSize_.
+                if ((!count_ && !reader_(context_,imageSize_,firstHeader_,HeaderSize)) || !sync_(context_))
+                    recordResult_=TapeRecorder::Result::IoError;
+            }
+            if (recordResult_!=TapeRecorder::Result::Complete) {
+                if (!resize_(context_,imageSize_) || !sync_(context_)) {
+                    ioFault_=true; recordResult_=TapeRecorder::Result::IoError;
+                }
+                cacheLen_=0; return;
+            }
+        }
+        if (recordResult_!=TapeRecorder::Result::Complete) return;
+        const unsigned body=recorder_.size()-HeaderSize;
+        records_[count_++]={imageSize_,recorder_.headerSum(),recorder_.bodySum(),uint16_t(body)};
+        imageSize_+=recorder_.size(); cacheLen_=0;
+        loadRecord(count_-1); seg_=End; index_=offset_=0; dirty_=!writer_;
     }
     unsigned segmentCount() const { return record_ + 1 < count_ ? End : DataSegments; }
     bool atStart() const { return !record_ && !seg_ && !index_ && !offset_; }
@@ -240,36 +328,37 @@ private:
             for (unsigned b = 0; b < 8; ++b) sum += (p[i] >> b) & 1;
         return uint16_t(sum);
     }
-    void addFileBlock(unsigned& n, const uint8_t* p, unsigned bytes,
+    void addFileBlock(unsigned& n, uint32_t p, unsigned bytes,
                       unsigned leader, unsigned mark, uint16_t sum) {
         const Segment block{p, (bytes + 2) * 9 + 1, bytes, sum, false};
-        segments_[n++] = {nullptr, leader, 0, 0, false};
-        segments_[n++] = {nullptr, mark, 0, 0, true};
-        segments_[n++] = {nullptr, mark, 0, 0, false};
-        segments_[n++] = {nullptr, 1, 0, 0, true};
+        segments_[n++] = {UINT32_MAX, leader, 0, 0, false};
+        segments_[n++] = {UINT32_MAX, mark, 0, 0, true};
+        segments_[n++] = {UINT32_MAX, mark, 0, 0, false};
+        segments_[n++] = {UINT32_MAX, 1, 0, 0, true};
         segments_[n++] = block;
-        segments_[n++] = {nullptr, 256, 0, 0, false};
+        segments_[n++] = {UINT32_MAX, 256, 0, 0, false};
         segments_[n++] = block;
     }
     void loadRecord(unsigned record) {
         record_ = record;
         const auto& r = records_[record];
-        const uint8_t* p = image_ + r.offset;
+        const uint32_t p = r.offset;
         unsigned n = 0;
         addFileBlock(n, p, HeaderSize, 10000, 40, r.headerSum);
-        addFileBlock(n, p + HeaderSize, bodySize(p), 11000, 20, r.bodySum);
-        segments_[DataSegments] = {nullptr, 1, 0, 0, false};
+        addFileBlock(n, p + HeaderSize, r.body, 11000, 20, r.bodySum);
+        segments_[DataSegments] = {UINT32_MAX, 1, 0, 0, false};
     }
     void cachePulse() {
         if (seg_ == DataSegments) { high_ = 0; duration_ = GapTicks; return; }
         const auto& s = segments_[seg_];
         bool bit = s.bit;
-        if (s.data) {
+        if (s.data!=UINT32_MAX) {
             const unsigned byte = index_ / 9, b = index_ % 9;
             if (!b) bit = true; // start pulse, including final long
             else {
-                const unsigned v = byte < s.bytes ? s.data[byte] :
-                    byte == s.bytes ? s.sum >> 8 : s.sum & 255;
+                uint8_t v;
+                if (byte<s.bytes) { if (!byteAt(s.data+byte,v)) return; }
+                else v=uint8_t(byte==s.bytes ? s.sum>>8 : s.sum);
                 bit = ((v >> (8-b)) & 1) != 0;
             }
         }

@@ -132,6 +132,7 @@ public:
         }
     }
 private:
+    friend class MachineCoreState;
     enum class State : uint8_t { Idle, Armed, Load, Run, Strobe, Done };
     struct Counter {
         uint32_t reload = 0, count = 0, half = 0;

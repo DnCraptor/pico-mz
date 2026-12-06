@@ -53,6 +53,13 @@ Remaining work: actual 8253, full PIO/8255 semantics as needed, cassette and
 floppy controllers, ROM/media loading, host key mapping, audio output, hardware
 video adaptation and platform loop. Validate boot and timing on actual ROMs.
 
+## Cassette audio monitor regression
+
+The `tape_monitor` test covers RDATA during playback and WDATA during
+recording, mixed with PC2 at 48 kHz. It compares single-T-state and batched
+execution, checks monitor muting during REC, and verifies that PB6 does not
+expose WDATA. On hardware, Ctrl+F8 toggles both playback and recording audio.
+
 ## References / attribution
 
 Machine behavior and measured timing based on MZ-2K Player by nezipop,

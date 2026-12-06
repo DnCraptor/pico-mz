@@ -43,7 +43,7 @@ bool Machine::bootTape(uint16_t& entry, uint16_t& stack) {
     // copy the body last so a large binary always wins on overlap.
     if (program.load == 0 && program.entry == 0)
         std::memcpy(ram_ + 0x4f00, header, Tape::HeaderSize);
-    std::memcpy(ram_ + program.load, header + Tape::HeaderSize, program.size);
+    if (!tape_.readFirstBody(ram_ + program.load,program.size)) { powerOn(); return false; }
     directBootDefaults();
     tape_.consumeFirstRecord();
     entry = program.entry;
@@ -204,8 +204,8 @@ void MZ_HOT(advance) Machine::advance(unsigned ticks) {
     if (!ticks) return;
     if (audioSink_ && tapeMonitor_ && tape_.moving()) {
         const bool pc2 = speaker();
-        tape_.advanceMonitored(ticks, [this, pc2](unsigned n, bool rdata) {
-            beeper_.advance(n, pc2, audioSink_, rdata);
+        tape_.advanceMonitored(ticks, [this, pc2](unsigned n, bool tapeHigh) {
+            beeper_.advance(n, pc2, audioSink_, tapeHigh);
         });
     } else {
         tape_.advanceTicks(ticks);

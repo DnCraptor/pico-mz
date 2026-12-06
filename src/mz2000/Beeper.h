@@ -3,7 +3,7 @@
 #include <cstdint>
 
 namespace mz2000 {
-// PC2 and optional cassette RDATA monitor, integrated over 48 kHz PCM windows.
+// PC2 and optional cassette RDATA/WDATA monitor, integrated over 48 kHz PCM windows.
 // At 4 MHz one Z80 tick is 3 units; one PCM sample is 250 units.
 // This avoids floating point, fractional drift and point-sampling aliasing.
 class Beeper {
@@ -47,6 +47,7 @@ public:
         area_ += level * unsigned(units);
     }
 private:
+    friend class MachineCoreState;
     unsigned phase_ = 0, area_ = 0;
     int32_t dc_ = 0;
 };

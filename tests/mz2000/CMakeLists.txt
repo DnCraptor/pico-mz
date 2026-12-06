@@ -95,6 +95,14 @@ add_executable(fdc_format_test fdc_format_test.cpp)
 target_include_directories(fdc_format_test PRIVATE "${MZ_SRC}")
 add_test(NAME fdc_format COMMAND fdc_format_test)
 
+add_executable(core_state_test core_state_test.cpp)
+target_link_libraries(core_state_test PRIVATE mz_machine)
+add_test(NAME core_state COMMAND core_state_test)
+
+add_executable(tape_file_test tape_file_test.cpp)
+target_link_libraries(tape_file_test PRIVATE mz_machine)
+add_test(NAME tape_file COMMAND tape_file_test)
+
 option(MZ_CPU_TEST "Build Z80 integration test (selected backend)" OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/MzZ80.cmake")
 if(MZ_CPU_TEST)
