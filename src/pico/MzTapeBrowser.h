@@ -36,6 +36,13 @@ public:
         return lower(name[len - 3]) == 'd' && lower(name[len - 2]) == 'a' &&
             lower(name[len - 1]) == 't';
     }
+    static bool stateName(const char* name) {
+        if (!validName(name)) return false;
+        const size_t len = std::strlen(name);
+        if (len <= 4 || name[len-4] != '.') return false;
+        const auto lower=[](char c){return c>='A' && c<='Z' ? char(c+32) : c;};
+        return lower(name[len-3])=='m' && lower(name[len-2])=='z' && lower(name[len-1])=='s';
+    }
     static bool rawDiskName(const char* name) {
         if (!validName(name)) return false;
         const size_t len = std::strlen(name);
@@ -69,7 +76,7 @@ public:
     bool selectedFilePath(char (&dst)[PathCapacity]) const {
         if (selected >= count) return false;
         const auto& e = entries[selected];
-        return !e.directory && (tapeName(e.name) || diskName(e.name) || datName(e.name)) && join(dst, e.name);
+        return !e.directory && (tapeName(e.name) || diskName(e.name) || datName(e.name) || stateName(e.name)) && join(dst, e.name);
     }
     bool enter(const char* name) {
         char next[PathCapacity];
@@ -87,7 +94,7 @@ public:
     void beginScan() { count = 0; more = false; skipped_ = 0; }
     // Return false once one additional matching entry proves there is a next page.
     bool offer(const char* name, bool directory) {
-        if (directory ? !validName(name) : !(tapeName(name) || diskName(name) || datName(name))) return true;
+        if (directory ? !validName(name) : !(tapeName(name) || diskName(name) || datName(name) || stateName(name))) return true;
         if (skipped_ < first) { ++skipped_; return true; }
         if (count == Rows) { more = true; return false; }
         std::strcpy(entries[count].name, name);

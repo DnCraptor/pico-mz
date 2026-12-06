@@ -38,7 +38,8 @@ public:
             return {p};
         }
     };
-    void eject() { reader_ = nullptr; writer_ = nullptr; }
+    void eject() { reader_ = nullptr; writer_ = nullptr; fileSize_=0; writeFault_=false; }
+    uint32_t fileSize() const { return inserted() ? fileSize_ : 0; }
     bool inserted() const { return reader_ != nullptr; }
     bool writable() const { return inserted() && writer_; }
     bool supportsDeletedWrite() const { return format_ != Format::Raw2D; }
@@ -46,6 +47,7 @@ public:
                 Writer writer = nullptr) {
         eject();
         if (!reader) return Mount::Invalid;
+        fileSize_ = size; // physical container, including read-only trailing bytes
         format_ = format;
         if (format == Format::Raw2D) {
             if (size != RawSize) return Mount::Invalid;
@@ -277,11 +279,13 @@ public:
         return commit(cache,offsets_[index],cache.bytes,StandardTrackBytes);
     }
 private:
+    friend class FdcState;
     bool commit(Cache& cache, uint32_t offset, const uint8_t* src, unsigned n) {
         if (offset > size_ || n > size_-offset || !writer_(context_, offset, src, n)) {
             // A short/failed write is not a successful cached update. Further
             // writes require remounting, and the next read reloads the image.
             writer_ = nullptr;
+            writeFault_ = true;
             cache.invalidate();
             return false;
         }
@@ -292,9 +296,9 @@ private:
     Reader reader_ = nullptr;
     Writer writer_ = nullptr;
     void* context_ = nullptr;
-    uint32_t size_ = 0, offsets_[TrackCount]{};
+    uint32_t size_ = 0, fileSize_ = 0, offsets_[TrackCount]{};
     Format format_ = Format::D88;
-    bool extended_ = false;
+    bool extended_ = false, writeFault_ = false;
 
     Mount mountDsk(Reader reader, void* context, uint32_t size) {
         constexpr unsigned Header = 256;
@@ -400,6 +404,7 @@ public:
     bool inserted() const { return mounted_ != 0; }
     bool inserted(unsigned drive) const { return drive < DriveCount && (mounted_ & (1u << drive)); }
     bool writable(unsigned drive) const { return inserted(drive) && disks_[drive].writable(); }
+    uint32_t imageSize(unsigned drive) const { return inserted(drive) ? disks_[drive].fileSize() : 0; }
     void reset() {
         drive_=side_=track_=data_=command_=status_=addressIndex_=0;
         sector_=1; direction_=1; type1_=true; motor_=singleDensity_=false;
@@ -455,6 +460,7 @@ public:
         }
     }
 private:
+    friend class FdcState;
     D88 disks_[DriveCount];
     D88::Cache cache_;
     uint8_t mounted_=0;
@@ -490,7 +496,7 @@ private:
         uint8_t s=status_ & uint8_t(~NotReady);
         if (type1_) {
             if (ready() && !writable(drive_)) s |= Protect;
-            if (!cylinder_[drive_]) s |= Track0;
+            if (drive_ < DriveCount && !cylinder_[drive_]) s |= Track0;
             if (ready() && motor_ && rotation_ < IndexTicks) s |= Index;
         } else if (delay_) s &= uint8_t(~Drq);
         if (!ready()) s |= NotReady;

@@ -17,6 +17,7 @@
 #include "MzPackedVideo.h"
 #include "MzTapeBrowser.h"
 #include "MzNewDisk.h"
+#include "MzSnapshot.h"
 #include "font8x8.h"
 
 namespace {
@@ -51,6 +52,15 @@ static bool diskFileOpen[DriveCount]{};
 static unsigned selectedDrive = 0;
 static const char* browserStatus = "";
 static bool browserOpen = false, suppressGuest = false, restartTiming = false;
+using Snapshot=mz2000::MzSnapshot;
+static Snapshot::Action snapshotPending=Snapshot::Action::None;
+static uint64_t snapshotDeadline=0;
+static bool snapshotFaulted=false, snapshotFromBrowser=false, snapshotClockReset=false;
+static unsigned snapshotSlot=0;
+static char snapshotPath[mz2000::TapeBrowser::PathCapacity]{};
+static mz2000::QuickStateKeys snapshotKeys;
+static char snapshotNotice[79]{};
+static uint64_t snapshotNoticeUntil=0;
 static uint32_t oldBrowserKeys = 0;
 static bool newDiskOpen = false, deleteOpen = false, createTapeOpen = false, helpOpen = false;
 static mz2000::NewDiskName newDiskName;
@@ -363,6 +373,11 @@ bool boot() {
     return true;
 }
 void render() {
+    if(snapshotNoticeUntil && time_us_64()>=snapshotNoticeUntil) {
+        snapshotNoticeUntil=0;
+        machine.invalidateVideo();
+        ++statsRevision;
+    }
     uint8_t slot;
     // Do not stall emulated time if the previous frame is still pending.
     if (!queue_try_remove(&freeFrames, &slot)) return;
@@ -377,6 +392,10 @@ void render() {
         std::memset(frames[slot][184], 0, 16 * MZ_VIDEO_STRIDE);
         messageText(slot, 184, 7, statsLine1);
         messageText(slot, 192, 7, statsLine2);
+    }
+    if(snapshotNoticeUntil) {
+        std::memset(frames[slot][192],0,8*MZ_VIDEO_STRIDE);
+        messageText(slot,192,7,snapshotNotice);
     }
     statsDrawn[slot] = showStats;
     slotStatsRevision[slot] = statsRevision;
@@ -530,12 +549,15 @@ void drawHelp() {
     messageText(slot,88,7,"B / E               New cassette / eject cassette");
     messageText(slot,96,7,"Home / End          Tape beginning / end");
     messageText(slot,104,7,"[ / ]               Previous / next tape record");
-    messageText(slot,112,7,"Ctrl+F8             Tape audio on/off");
+    messageText(slot,112,7,"Ctrl+Shift+F8       Tape audio on/off");
     messageText(slot,120,7,"Delete              Delete selected file (confirmation)");
     messageText(slot,128,7,"F11                 Reset guest, rewind tape");
     messageText(slot,136,7,"Esc / F10           Resume guest (from browser)");
-    messageText(slot,152,6,"Tape positioning stops motion; no reset or reopen.");
-    messageText(slot,160,6,"Stop recording before moving or ejecting a tape.");
+    messageText(slot,144,7,"Ctrl+F1-F8          Save state 1-8 (also in guest)");
+    messageText(slot,152,7,"Alt+F1-F8           Load state 1-8 (also in guest)");
+    messageText(slot,160,7,"Enter on MZS        Load named state and resume");
+    messageText(slot,168,6,"Tape positioning stops motion; no reset or reopen.");
+    messageText(slot,176,6,"Stop recording before moving or ejecting a tape.");
     messageText(slot,192,7,"F1 / Esc / F10: Return to browser");
     queue_add_blocking(&readyFrames,&slot);
 }
@@ -595,7 +617,11 @@ void openBrowser(const char* status) {
     drawBrowser();
 }
 void closeBrowser(bool reset) {
-    if (reset) { machine.powerOn(); cpu.reset(); restartTiming = true; }
+    if (snapshotFaulted && !reset) {
+        browserStatus=Snapshot::message(Snapshot::Result::Partial,Snapshot::Action::Load);
+        drawBrowser(); return;
+    }
+    if (reset) { machine.powerOn(); cpu.reset(); restartTiming = true; snapshotFaulted=false; }
     browserOpen = false;
     helpOpen = false;
     suppressGuest = true;
@@ -603,6 +629,53 @@ void closeBrowser(bool reset) {
     // Both slots may have held a menu; restore all guest rows on reuse.
     machine.invalidateVideo();
     render();
+}
+void requestSnapshot(Snapshot::Action action,unsigned slot,const char* path=nullptr) {
+    snapshotPending=action;
+    snapshotSlot=slot;
+    snapshotFromBrowser=browserOpen;
+    snapshotPath[0]='\0';
+    if(path) std::strcpy(snapshotPath,path); // browser.join checked capacity
+    snapshotDeadline=time_us_64()+3000000u;
+    machine.releaseKeys(); suppressGuest=true;
+}
+void finishSnapshot(Snapshot::Result result) {
+    const auto action=snapshotPending;
+    const bool named=snapshotPath[0]!=0;
+    snapshotPending=Snapshot::Action::None;
+    snapshotClockReset=true;
+    if(result==Snapshot::Result::Partial) snapshotFaulted=true;
+    if(result==Snapshot::Result::Ok && action==Snapshot::Action::Load) {
+        snapshotFaulted=false; restartTiming=true;
+    }
+    suppressGuest=true;
+    machine.releaseKeys();
+    StatsWriter notice(snapshotNotice);
+    if(!named) { notice.text("Slot "); notice.number(snapshotSlot); notice.text(": "); }
+    notice.text(Snapshot::message(result,action));
+    if(snapshotFaulted || (snapshotFromBrowser && !(named && result==Snapshot::Result::Ok))) {
+        snapshotNoticeUntil=0;
+        // Rescan after saving so the newly created MZS is immediately visible.
+        openBrowser(snapshotNotice);
+    } else {
+        snapshotNoticeUntil=time_us_64()+2000000u;
+        if(browserOpen) closeBrowser(false);
+        else render();
+    }
+}
+// At a run() boundary, on core 0. Only a pending request pays for readiness
+// polling. Never force an incomplete disk/cassette write to complete.
+bool serviceSnapshot() {
+    if(snapshotPending==Snapshot::Action::None) return false;
+    const auto ready=Snapshot::ready(machine);
+    if(ready==Snapshot::Result::Busy && !snapshotFaulted && time_us_64()<snapshotDeadline) {
+        if(browserOpen) closeBrowser(false);
+        return false;
+    }
+    if(ready!=Snapshot::Result::Ok) { finishSnapshot(ready); return true; }
+    finishSnapshot(Snapshot::execute(snapshotPending,machine,cpu,tapeFile,tapeFileOpen,diskFile,diskFileOpen,
+        snapshotSlot,snapshotPath[0]?snapshotPath:nullptr));
+    return true;
 }
 bool held(uint8_t key) { return ps2Report.has(key) || usbReport.has(key); }
 bool anyGuestKey() {
@@ -696,7 +769,12 @@ void handleBrowser(uint32_t edges) {
         } else {
             char path[mz2000::TapeBrowser::PathCapacity];
             if (!browser.join(path, e.name)) browserStatus = "File path too long";
-            else {
+            else if (mz2000::TapeBrowser::stateName(e.name)) {
+                requestSnapshot(Snapshot::Action::Load,0,path);
+                return;
+            } else if(snapshotFaulted) {
+                browserStatus=Snapshot::message(Snapshot::Result::Partial,Snapshot::Action::Load);
+            } else {
                 const bool disk = mz2000::TapeBrowser::diskName(e.name);
                 const bool dat = mz2000::TapeBrowser::datName(e.name);
                 const bool reset = held(0xe1) || held(0xe5);
@@ -807,7 +885,13 @@ void inputTick() {
     const bool modeEdge = mode && !oldMonitor;
     const bool statsKey = held(0x42) && (held(0xe0) || held(0xe4)); // Ctrl+F9
     const bool statsEdge = statsKey && !oldStatsKey;
-    const bool tapeMonitorKey = held(0x41) && (held(0xe0) || held(0xe4)); // Ctrl+F8
+    const bool ctrl=held(0xe0)||held(0xe4), alt=held(0xe2)||held(0xe6);
+    const bool shift=held(0xe1)||held(0xe5), gui=held(0xe3)||held(0xe7);
+    uint8_t fkeys=0;
+    for(unsigned i=0;i<mz2000::QuickStatePaths::Count;++i)
+        if(held(uint8_t(0x3a+i))) fkeys|=uint8_t(1u<<i);
+    const auto quick=snapshotKeys.update(fkeys,ctrl,alt,shift,gui);
+    const bool tapeMonitorKey=held(0x41) && ctrl && shift && !alt && !gui; // Ctrl+Shift+F8
     const bool tapeMonitorEdge = tapeMonitorKey && !oldTapeMonitorKey;
     oldTapeMonitorKey = tapeMonitorKey;
     const uint32_t keys = browserKeys(), edges = keys & ~oldBrowserKeys;
@@ -817,6 +901,31 @@ void inputTick() {
     if (held(0x4c) && (held(0xe0) || held(0xe4)) && (held(0xe2) || held(0xe6))) {
         watchdog_reboot(0, 0, 0);
         while (true) tight_loop_contents();
+    }
+    if (snapshotPending!=Snapshot::Action::None) {
+        machine.releaseKeys();
+        if(reloadEdge || (edges & Escape)) {
+            snapshotPending=Snapshot::Action::None;
+            snapshotClockReset=true;
+            openBrowser("Save/load cancelled; guest paused");
+        }
+        return;
+    }
+    // Host chords never enter the MZ keyboard matrix. Consume held chords
+    // even after the request completes; do not re-trigger on modifier changes.
+    if(quick.consume && running && !newDiskOpen && !deleteOpen && !helpOpen) {
+        if(quick.slot && (!snapshotFaulted || quick.load))
+            requestSnapshot(quick.load?Snapshot::Action::Load:Snapshot::Action::Save,quick.slot);
+        machine.releaseKeys(); suppressGuest=true;
+        return;
+    }
+    // A partially restored guest may browse for a different MZS, but may
+    // not change media, save or resume until a successful load or reset.
+    if (snapshotFaulted) {
+        if(resetEdge) closeBrowser(true);
+        else if(reloadEdge || (edges & Escape)) closeBrowser(false);
+        else handleBrowser(edges & (Up|Down|PgUp|PgDown|Parent|Refresh|Enter));
+        return;
     }
     if (newDiskOpen) { handleNewDisk(edges,reloadEdge); return; }
     if (deleteOpen) { handleDelete(edges,reloadEdge || resetEdge); return; }
@@ -919,9 +1028,11 @@ int main() {
     bool wasBrowser = browserOpen;
     while (true) {
         inputTick();
+        serviceSnapshot();
         // Menu time is not emulated time. HDMI will output silence when the
         // old ring contents drain; pause intervals are excluded from stats.
-        if (browserOpen || wasBrowser || restartTiming) {
+        if (browserOpen || wasBrowser || restartTiming || snapshotClockReset) {
+            snapshotClockReset=false;
             deadline = statsSince = time_us_64();
             measuredTicks = maxRenderUs = cpuUs = renderUs = resyncs = 0;
             mz_hdmi_audio_stats(&previousMissing, &previousDropped, &fill);
@@ -929,11 +1040,12 @@ int main() {
         }
         wasBrowser = browserOpen;
         if (browserOpen) { sleep_ms(1); continue; }
-        if (running) {
+        if (running && !snapshotFaulted) {
             unsigned budget = Machine::CpuHz / 1000;
             while (budget) {
                 const unsigned remain = Machine::FrameTicks - frameTicks;
-                const unsigned n = budget < remain ? budget : remain;
+                unsigned n = budget < remain ? budget : remain;
+                if(snapshotPending!=Snapshot::Action::None && n>128) n=128;
                 const uint64_t cpuStart = time_us_64();
                 cpu.run(n);
                 cpuUs += uint32_t(time_us_64() - cpuStart);
@@ -948,8 +1060,12 @@ int main() {
                     if (us > maxRenderUs) maxRenderUs = us;
                     frameTicks = 0;
                 }
+                if(snapshotPending!=Snapshot::Action::None) {
+                    if(serviceSnapshot()) break;
+                }
             }
         }
+        if(browserOpen || snapshotClockReset) continue;
         deadline += 1000;
         uint64_t now = time_us_64();
         if (now - statsSince >= 1000000u) {

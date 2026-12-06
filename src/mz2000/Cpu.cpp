@@ -31,7 +31,7 @@ bool Cpu::saveState(uint8_t* data,unsigned size) const {
     CpuState::seal(data,CpuState::Chips);
     return true;
 }
-CpuState::Result Cpu::restoreState(const uint8_t* data,unsigned size) {
+CpuState::Result Cpu::validateState(const uint8_t* data,unsigned size) {
     using S=CpuState;
     const auto check=S::validate(data,size,S::Chips);
     if(check!=S::Result::Ok) return check;
@@ -45,6 +45,14 @@ CpuState::Result Cpu::restoreState(const uint8_t* data,unsigned size) {
         ((internal|external)&~Z80_PIN_MASK) || (intr&~(Z80_INT|Z80_NMI))) return S::Result::Invalid;
     if((p[36]&8) && (!(external&(Z80_MREQ|Z80_IORQ)) || !(external&(Z80_RD|Z80_WR))))
         return S::Result::Invalid;
+    return S::Result::Ok;
+}
+CpuState::Result Cpu::restoreState(const uint8_t* data,unsigned size) {
+    using S=CpuState;
+    const auto check=validateState(data,size);
+    if(check!=S::Result::Ok) return check;
+    const uint8_t* p=data+S::HeaderSize;
+    const uint64_t internal=S::get64(p+40), intr=S::get64(p+48), external=S::get64(p+56);
     cpu_.af=S::get16(p); cpu_.bc=S::get16(p+2); cpu_.de=S::get16(p+4); cpu_.hl=S::get16(p+6);
     cpu_.af2=S::get16(p+8); cpu_.bc2=S::get16(p+10); cpu_.de2=S::get16(p+12); cpu_.hl2=S::get16(p+14);
     cpu_.ix=S::get16(p+16); cpu_.iy=S::get16(p+18); cpu_.sp=S::get16(p+20); cpu_.pc=S::get16(p+22);

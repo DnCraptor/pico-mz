@@ -111,6 +111,18 @@ add_executable(tape_state_test tape_state_test.cpp)
 target_include_directories(tape_state_test PRIVATE "${MZ_SRC}")
 add_test(NAME tape_state COMMAND tape_state_test)
 
+add_executable(fdc_state_test fdc_state_test.cpp)
+target_include_directories(fdc_state_test PRIVATE "${MZ_SRC}")
+add_test(NAME fdc_state COMMAND fdc_state_test)
+
+add_executable(snapshot_state_test snapshot_state_test.cpp)
+target_include_directories(snapshot_state_test PRIVATE "${MZ_SRC}")
+add_test(NAME snapshot_state COMMAND snapshot_state_test)
+
+add_executable(quick_state_test quick_state_test.cpp)
+target_include_directories(quick_state_test PRIVATE "${MZ_SRC}/..")
+add_test(NAME quick_state COMMAND quick_state_test)
+
 option(MZ_CPU_TEST "Build Z80 integration test (selected backend)" OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/MzZ80.cmake")
 if(MZ_CPU_TEST)

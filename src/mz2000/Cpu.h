@@ -16,6 +16,7 @@ public:
     // Only between run() calls, with the machine paused. Does not change
     // RAM, devices or the pending machine reset. Failed restore is inert.
     bool saveState(uint8_t* data, unsigned size) const;
+    static CpuState::Result validateState(const uint8_t* data, unsigned size);
     CpuState::Result restoreState(const uint8_t* data, unsigned size);
 private:
     Machine& machine_;

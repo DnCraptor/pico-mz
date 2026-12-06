@@ -47,6 +47,13 @@ public:
     // failure is explicitly Partial: caller MUST NOT resume the guest.
     // No implicit resets, port writes, media changes or CPU start here.
     static Result restore(Machine& m, Reader read, void* ctx, uint32_t size) {
+        return load(m,read,ctx,size,true);
+    }
+    static Result validate(Machine& m, Reader read, void* ctx, uint32_t size) {
+        return load(m,read,ctx,size,false);
+    }
+private:
+    static Result load(Machine& m, Reader read, void* ctx, uint32_t size, bool apply) {
         uint8_t h[HeaderSize], control[ControlSize], buf[512];
         if (size!=Size) return Result::Invalid;
         if (!read || !read(ctx,0,h,sizeof h)) return Result::IoError;
@@ -65,6 +72,7 @@ public:
             crc=updateCrc(crc,buf,n); p+=n;
         }
         if (~crc!=get32(h+28)) return Result::Invalid;
+        if (!apply) return Result::Ok;
         crc=initial; uint32_t pos=start;
         auto receive=[&](uint8_t* data,unsigned n) {
             while(n) {

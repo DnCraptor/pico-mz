@@ -129,7 +129,7 @@ bool Cpu::saveState(uint8_t* data,unsigned size) const {
     CpuState::seal(data,CpuState::Jls);
     return true;
 }
-CpuState::Result Cpu::restoreState(const uint8_t* data,unsigned size) {
+CpuState::Result Cpu::validateState(const uint8_t* data,unsigned size) {
     using S=CpuState;
     const auto check=S::validate(data,size,S::Jls);
     if(check!=S::Result::Ok) return check;
@@ -137,6 +137,14 @@ CpuState::Result Cpu::restoreState(const uint8_t* data,unsigned size) {
     const unsigned prefix=p[29], flags=S::get16(p+32);
     if ((prefix && prefix!=0xdd && prefix!=0xed && prefix!=0xfd) || p[30]>2 || p[31] ||
         flags>0x3ff || !S::zero(p+34,2) || !S::zero(p+40,40)) return S::Result::Invalid;
+    return S::Result::Ok;
+}
+CpuState::Result Cpu::restoreState(const uint8_t* data,unsigned size) {
+    using S=CpuState;
+    const auto check=validateState(data,size);
+    if(check!=S::Result::Ok) return check;
+    const uint8_t* p=data+S::HeaderSize;
+    const unsigned flags=S::get16(p+32);
     Z80::setRegAF(S::get16(p)); Z80::setRegBC(S::get16(p+2));
     Z80::setRegDE(S::get16(p+4)); Z80::setRegHL(S::get16(p+6));
     Z80::setRegAFx(S::get16(p+8)); Z80::setRegBCx(S::get16(p+10));
