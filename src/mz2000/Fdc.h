@@ -5,7 +5,7 @@
 
 namespace mz2000 {
 // D88, CPC/Extended DSK and headerless 2D. All drives share one track cache.
-// Existing D88/2D sectors may be written through an optional bounded writer.
+// Existing sectors may be written through an optional bounded writer.
 // D88 offsets and CHRN fields are stored in on-disk order; the inverted
 // MZ CPU bus is handled by Fdc, not by the image reader.
 class D88 {
@@ -38,7 +38,7 @@ public:
     void eject() { reader_ = nullptr; writer_ = nullptr; }
     bool inserted() const { return reader_ != nullptr; }
     bool writable() const { return inserted() && writer_; }
-    bool supportsDeletedWrite() const { return format_ == Format::D88; }
+    bool supportsDeletedWrite() const { return format_ != Format::Raw2D; }
     Mount mount(Reader reader, void* context, uint32_t size, Format format = Format::D88,
                 Writer writer = nullptr) {
         eject();
@@ -49,7 +49,11 @@ public:
             size_=size; context_=context; reader_=reader; writer_=writer;
             return Mount::Ok;
         }
-        if (format == Format::Dsk) return mountDsk(reader, context, size);
+        if (format == Format::Dsk) {
+            const auto result = mountDsk(reader, context, size);
+            if (result == Mount::Ok) writer_ = writer;
+            return result;
+        }
         if (size < HeaderSize) return Mount::Invalid;
         uint8_t h[HeaderSize];
         if (!reader(context, 0, h, sizeof h)) return Mount::IoError;
@@ -133,7 +137,29 @@ public:
             h[7] = deleted ? 0x10 : 0;
             h[8] = 0; // a successful write regenerates the data CRC
             src = h; n = 16+len;
+        } else if (format_ == Format::Dsk) {
+            // DSK stores the sector descriptors in the track header, followed
+            // by payloads in descriptor order. Bytes 9..11 of the synthetic
+            // cache header retain ST1, ST2 and the physical descriptor index.
+            const unsigned index = h[11];
+            const uint32_t start = offsets_[cache.track];
+            offset = start + 256u + uint32_t(h-cache.bytes) - 16u*index;
+            const uint8_t flags[2] = {uint8_t(h[9] & ~0x20u),
+                uint8_t((h[10] & ~0x60u) | (deleted ? 0x40u : 0))};
+            // Commit data first, then update only the two affected status
+            // bytes if necessary. Never rewrite the CHRN/length or padding.
+            if (!commit(cache, offset, h+16, len)) return false;
+            if ((flags[0] != h[9] || flags[1] != h[10]) &&
+                !commit(cache, start+0x18u+8u*index+4u, flags, sizeof flags)) return false;
+            h[7] = deleted ? 0x10 : 0;
+            h[8] = 0;
+            h[9] = flags[0]; h[10] = flags[1];
+            return true;
         } else return false;
+        return commit(cache, offset, src, n);
+    }
+private:
+    bool commit(Cache& cache, uint32_t offset, const uint8_t* src, unsigned n) {
         if (offset > size_ || n > size_-offset || !writer_(context_, offset, src, n)) {
             // A short/failed write is not a successful cached update. Further
             // writes require remounting, and the next read reloads the image.
@@ -143,7 +169,6 @@ public:
         }
         return true;
     }
-private:
     static unsigned le16(const uint8_t* p) { return p[0] | (unsigned(p[1]) << 8); }
     static uint32_t le32(const uint8_t* p) { return le16(p) | (uint32_t(le16(p+2)) << 16); }
     Reader reader_ = nullptr;
@@ -219,6 +244,8 @@ private:
             else if (id[4]&0x01) sector[8]=0xe0; // missing ID address mark
             else if (!len) sector[8]=0xf0;
             else if ((id[4]|id[5])&0x20) sector[8]=(id[5]&0x20) ? 0xb0 : 0xa0;
+            // Synthetic D88 reserved bytes, used only for DSK write-back.
+            sector[9]=id[4]; sector[10]=id[5]; sector[11]=uint8_t(i);
             sector[14]=uint8_t(len); sector[15]=uint8_t(len>>8);
         }
         cache.count=n; cache.track=index; cache.owner=this;

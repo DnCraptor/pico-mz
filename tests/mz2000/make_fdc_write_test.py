@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Create a disposable RAW 2D image and a bootable MZT sector-write diagnostic."""
+"""Create a disposable RAW 2D, DSK or EDSK image and a bootable MZT write diagnostic."""
 import argparse
 from pathlib import Path
 
@@ -12,9 +12,36 @@ BEFORE = bytes(range(256))
 AFTER = bytes((~(0x5a + i)) & 0xff for i in range(256))
 
 
-def disk_image(data):
-    image = bytearray(SIZE)
-    image[OFFSET:OFFSET + 256] = data
+def disk_image(data, fmt='raw'):
+    if fmt == 'raw':
+        image = bytearray(SIZE)
+        image[OFFSET:OFFSET + 256] = data
+        return image
+    extended = fmt == 'edsk'
+    image = bytearray(256)
+    signature = (b'EXTENDED CPC DSK File\r\nDisk-Info\r\n' if extended
+                 else b'MV - CPCEMU Disk-File\r\nDisk-Info\r\n')
+    image[:len(signature)] = signature
+    image[0x30:0x32] = bytes((40, 2))
+    span = 256 + 16 * 256
+    if extended:
+        image[0x34:0x34 + 80] = bytes((span // 256,)) * 80
+    else:
+        image[0x32:0x34] = span.to_bytes(2, 'little')
+    for t in range(80):
+        track = bytearray(span)
+        track[:12] = b'Track-Info\r\n'
+        track[0x10:0x18] = bytes((t // 2, t % 2, 1, 2, 1, 16, 0x4e, 0))
+        for i in range(16):
+            # Physical order 16,1,2,...15 deliberately differs from ID order.
+            r = (i + 15) % 16 + 1
+            p = 0x18 + 8*i
+            track[p:p+4] = bytes((t // 2, t % 2, r, 1))
+            if extended:
+                track[p+6:p+8] = (256).to_bytes(2, 'little')
+            if t == 0 and r == 16:
+                track[256+i*256:256+(i+1)*256] = data
+        image.extend(track)
     return image
 
 
@@ -99,20 +126,23 @@ def tape_image():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--verify', action='store_true', help='verify exact saved RAW image after ejecting it')
+    parser.add_argument('--format', choices=('raw', 'dsk', 'edsk'), default='raw')
+    parser.add_argument('--verify', action='store_true', help='verify every byte of the saved image after ejecting it')
     args = parser.parse_args()
-    disk = args.directory / 'fdc-write-test.2d'
-    tape = args.directory / 'fdc-write-test.mzt'
+    stem = 'fdc-write-test' + ('' if args.format == 'raw' else '-' + args.format)
+    disk = args.directory / (stem + ('.2d' if args.format == 'raw' else '.dsk'))
+    tape = args.directory / (stem + '.mzt')
     if args.verify:
-        if disk.read_bytes() != disk_image(AFTER):
-            raise SystemExit('FAIL: saved RAW image differs from expected contents')
-        print('PASS: only the expected sector changed, all 327680 bytes verified')
+        expected = disk_image(AFTER, args.format)
+        if disk.read_bytes() != expected:
+            raise SystemExit('FAIL: saved image differs from expected contents')
+        print(f'PASS: only the expected sector changed, all {len(expected)} bytes verified')
         return
     # Never overwrite any user image; require a fresh pair of files.
     if disk.exists() or tape.exists():
         raise SystemExit('Refusing to overwrite existing diagnostic files')
     with disk.open('xb') as f:
-        f.write(disk_image(BEFORE))
+        f.write(disk_image(BEFORE, args.format))
     with tape.open('xb') as f:
         f.write(tape_image())
     print(f'Created {disk} and {tape}')

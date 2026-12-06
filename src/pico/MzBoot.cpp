@@ -188,7 +188,6 @@ void ejectDisk(unsigned drive) {
     mountedDisk[drive][0] = '\0';
 }
 TapeLoad loadDisk(const char* path, unsigned drive, mz2000::D88::Format format, bool write) {
-    if (write && format == mz2000::D88::Format::Dsk) return TapeLoad::ReadOnly;
     ejectDisk(drive);
     const FRESULT r = f_open(&diskFile[drive], path, FA_READ);
     if (r == FR_NO_FILE || r == FR_NO_PATH) return TapeLoad::Missing;
