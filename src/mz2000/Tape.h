@@ -292,6 +292,7 @@ public:
         }
     }
 private:
+    friend class TapeState;
     enum class Mode : uint8_t { Stop, Play, Forward, Rewind, SearchForward, SearchRewind };
     struct Segment {
         uint32_t data; // byte offset in image; UINT32_MAX for fixed pulses
@@ -373,25 +374,27 @@ private:
             for (unsigned b = 0; b < 8; ++b) sum += (p[i] >> b) & 1;
         return uint16_t(sum);
     }
-    void addFileBlock(unsigned& n, uint32_t p, unsigned bytes,
+    static void addFileBlock(Segment* segments, unsigned& n, uint32_t p, unsigned bytes,
                       unsigned leader, unsigned mark, uint16_t sum) {
         const Segment block{p, (bytes + 2) * 9 + 1, bytes, sum, false};
-        segments_[n++] = {UINT32_MAX, leader, 0, 0, false};
-        segments_[n++] = {UINT32_MAX, mark, 0, 0, true};
-        segments_[n++] = {UINT32_MAX, mark, 0, 0, false};
-        segments_[n++] = {UINT32_MAX, 1, 0, 0, true};
-        segments_[n++] = block;
-        segments_[n++] = {UINT32_MAX, 256, 0, 0, false};
-        segments_[n++] = block;
+        segments[n++] = {UINT32_MAX, leader, 0, 0, false};
+        segments[n++] = {UINT32_MAX, mark, 0, 0, true};
+        segments[n++] = {UINT32_MAX, mark, 0, 0, false};
+        segments[n++] = {UINT32_MAX, 1, 0, 0, true};
+        segments[n++] = block;
+        segments[n++] = {UINT32_MAX, 256, 0, 0, false};
+        segments[n++] = block;
+    }
+    static void buildSegments(const Record& r, Segment* segments) {
+        const uint32_t p = r.offset;
+        unsigned n = 0;
+        addFileBlock(segments, n, p, HeaderSize, 10000, 40, r.headerSum);
+        addFileBlock(segments, n, p + HeaderSize, r.body, 11000, 20, r.bodySum);
+        segments[DataSegments] = {UINT32_MAX, 1, 0, 0, false};
     }
     void loadRecord(unsigned record) {
         record_ = record;
-        const auto& r = records_[record];
-        const uint32_t p = r.offset;
-        unsigned n = 0;
-        addFileBlock(n, p, HeaderSize, 10000, 40, r.headerSum);
-        addFileBlock(n, p + HeaderSize, r.body, 11000, 20, r.bodySum);
-        segments_[DataSegments] = {UINT32_MAX, 1, 0, 0, false};
+        buildSegments(records_[record], segments_);
     }
     void cachePulse() {
         if (seg_ == DataSegments) { high_ = 0; duration_ = GapTicks; return; }

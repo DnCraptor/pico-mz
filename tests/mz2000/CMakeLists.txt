@@ -103,6 +103,14 @@ add_executable(tape_file_test tape_file_test.cpp)
 target_link_libraries(tape_file_test PRIVATE mz_machine)
 add_test(NAME tape_file COMMAND tape_file_test)
 
+add_executable(cpu_state_codec_test cpu_state_codec_test.cpp)
+target_include_directories(cpu_state_codec_test PRIVATE "${MZ_SRC}")
+add_test(NAME cpu_state_codec COMMAND cpu_state_codec_test)
+
+add_executable(tape_state_test tape_state_test.cpp)
+target_include_directories(tape_state_test PRIVATE "${MZ_SRC}")
+add_test(NAME tape_state COMMAND tape_state_test)
+
 option(MZ_CPU_TEST "Build Z80 integration test (selected backend)" OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/MzZ80.cmake")
 if(MZ_CPU_TEST)

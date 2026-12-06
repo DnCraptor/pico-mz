@@ -69,6 +69,6 @@ the caller **must not resume the guest**, and must restore a good snapshot or
 cold-reset. A second full machine buffer would be needed for atomic rollback.
 
 The format is intentionally only the CORE section. A complete save-state
-container still needs backend-specific CPU state (including JLS hidden flags
-and prefixes, CHIPS in-flight bus/microstep state), tape/FDC state, media
-identity and write-back policy, and the paused F10 file-management interface.
+container uses a separate [CPU section](mz2000-cpu-state.md) and still needs
+tape/FDC state, media identity and write-back policy, and the paused F10
+file-management interface.

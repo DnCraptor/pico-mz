@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Machine.h"
+#include "TapeState.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -150,9 +151,17 @@ int main() {
     block(a.data()+128,a.size()-128,20); CHECK(f.bytes==a&&t.size()==0);
     button(8); m.out(0xe3,0x0d); CHECK(t.size()==a.size()&&f.syncs==1&&t.recordCount()==1&&!t.dirty());
     CHECK(t.firstHeader()&&!std::memcmp(t.firstHeader(),a.data(),128));
+    uint8_t savedTape[TapeState::Size], olderTape[TapeState::Size];
+    CHECK(TapeState::save(t,olderTape,sizeof olderTape)==TapeState::Result::Ok);
     writeRecord(b); CHECK(t.recordResult()==TapeRecorder::Result::Complete);
     std::vector<uint8_t> expected=a; expected.insert(expected.end(),b.begin(),b.end());
     CHECK(f.bytes==expected&&t.size()>Tape::MaxSize&&t.recordCount()==2&&f.syncs==2);
+    // A successful append invalidates older snapshots, not the recorded data.
+    CHECK(TapeState::restore(t,olderTape,sizeof olderTape)==TapeState::Result::WrongMedia);
+    CHECK(TapeState::save(t,savedTape,sizeof savedTape)==TapeState::Result::Ok);
+    CHECK(t.seek(Tape::Seek::Home)==Tape::SeekResult::Ok);
+    CHECK(TapeState::restore(t,savedTape,sizeof savedTape)==TapeState::Result::Ok);
+    CHECK(t.atEnd() && t.writable() && t.recordCount()==2 && f.bytes==expected && f.syncs==2);
     // Corrupt duplicate, interrupted session, and a short write preserve prefix.
     auto small=record(1200,0x43);
     writeRecord(small,true); CHECK(t.recordResult()==TapeRecorder::Result::Invalid&&f.bytes==expected);
@@ -180,6 +189,7 @@ int main() {
     // Abort when rollback fails; further writes must be disabled.
     File broken; mount(broken); broken.failResize=true;
     writeRecord(small,true); CHECK(t.ioFault()&&!t.writable()&&t.recordResult()==TapeRecorder::Result::IoError);
+    CHECK(TapeState::save(t,savedTape,sizeof savedTape)==TapeState::Result::IoError);
     t.eject(); tiny.bytes.pop_back(); CHECK(t.insertFile(&tiny,File::read,tiny.bytes.size())==Tape::Mount::Invalid);
     CHECK(!t.inserted());
     RealFile real; CHECK(real.f);
