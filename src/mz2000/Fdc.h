@@ -5,7 +5,7 @@
 
 namespace mz2000 {
 // D88, CPC/Extended DSK and headerless 2D. All drives share one track cache.
-// Existing sectors may be written through an optional bounded writer.
+// Existing sectors and fixed-size standard MFM tracks may be written through a bounded writer.
 // D88 offsets and CHRN fields are stored in on-disk order; the inverted
 // MZ CPU bus is handled by Fdc, not by the image reader.
 class D88 {
@@ -17,6 +17,9 @@ public:
     enum class Format { D88, Raw2D, Dsk };
     static constexpr unsigned RawTracks=80, RawSectors=16, RawSectorBytes=256;
     static constexpr unsigned RawTrackBytes=RawSectors*RawSectorBytes, RawSize=RawTracks*RawTrackBytes;
+    static constexpr unsigned MfmTrackBytes=6250; // 250 kbit/s, 300 rpm
+    static constexpr unsigned StandardTrackBytes=RawSectors*(16+RawSectorBytes);
+    static constexpr unsigned FormatInputOffset=CacheSize-MfmTrackBytes;
     struct Sector {
         const uint8_t* header;
         const uint8_t* data() const { return header + 16; }
@@ -183,6 +186,95 @@ public:
             return true;
         } else return false;
         return commit(cache, offset, src, n);
+    }
+    // Format an already allocated 16x256 MFM track. Do not relocate tracks,
+    // extend an image or overwrite an unallocated EDSK/D88 track.
+    bool canFormat(unsigned index) const {
+        if (!writable() || index >= TrackCount) return false;
+        if (format_ == Format::Raw2D) return index < RawTracks;
+        const uint32_t start=offsets_[index];
+        if (!start) return false;
+        uint32_t end=size_;
+        for (auto o : offsets_) if (o > start && o < end) end=o;
+        return end-start == StandardTrackBytes;
+    }
+    // Raw Write Track tokens were staged at the end of the shared cache.
+    // Validate all ID/data fields before a single bounded, flushed write.
+    // The input lives 1942 bytes above the output; even a minimum-length
+    // 270-token record cannot overlap the unread input for 16 records.
+    bool formatTrack(unsigned index, Cache& cache, unsigned tokens) {
+        cache.invalidate();
+        if (!canFormat(index) || tokens > MfmTrackBytes) return false;
+        const uint8_t* input=cache.bytes+FormatInputOffset;
+        unsigned p=0, seen=0;
+        auto mark=[&]() -> uint8_t {
+            unsigned sync=0;
+            while (p<tokens) {
+                const uint8_t b=input[p++];
+                if (b==0xf5) { ++sync; continue; }
+                if (sync>=3 && (b==0xfe || b==0xfb || b==0xf8)) return b;
+                sync=0;
+            }
+            return 0;
+        };
+        for (unsigned i=0;i<RawSectors;++i) {
+            if (mark()!=0xfe || tokens-p<5) return false;
+            const uint8_t c=input[p++], h=input[p++], r=input[p++], n=input[p++];
+            if (input[p++]!=0xf7 || c!=index/2 || h!=(index&1) ||
+                !r || r>RawSectors || n!=1 || (seen & (1u<<(r-1)))) return false;
+            seen |= 1u<<(r-1);
+            const uint8_t dam=mark();
+            if ((dam!=0xfb && dam!=0xf8) || (dam==0xf8 && format_==Format::Raw2D) ||
+                tokens-p<RawSectorBytes+1 || input[p+RawSectorBytes]!=0xf7) return false;
+            // Special write-track tokens in payload are not literal bytes.
+            // Do not silently produce a sector with an altered CRC or length.
+            for (unsigned j=0;j<RawSectorBytes;++j)
+                if (input[p+j]>=0xf5 && input[p+j]<=0xf7) return false;
+            auto* dst=cache.bytes+i*(16+RawSectorBytes);
+            std::memcpy(dst+16,input+p,RawSectorBytes);
+            std::memset(dst,0,16);
+            dst[0]=c; dst[1]=h; dst[2]=r; dst[3]=n; dst[4]=RawSectors;
+            dst[7]=dam==0xf8 ? 0x10 : 0; dst[15]=1;
+            p+=RawSectorBytes+1;
+        }
+        if (mark()) return false; // extra address mark / seventeenth sector
+        if (format_==Format::D88)
+            return commit(cache,offsets_[index],cache.bytes,StandardTrackBytes);
+        if (format_==Format::Raw2D) {
+            // RAW stores sectors by R rather than rotational order. Sort the
+            // 16 staged records in place, then remove their synthetic headers.
+            for (unsigned i=0;i<RawSectors;++i) {
+                auto* a=cache.bytes+i*(16+RawSectorBytes);
+                while (a[2]!=i+1) {
+                    auto* b=cache.bytes+(a[2]-1u)*(16+RawSectorBytes);
+                    for (unsigned j=0;j<16+RawSectorBytes;++j) {
+                        const uint8_t tmp=a[j]; a[j]=b[j]; b[j]=tmp;
+                    }
+                }
+            }
+            for (unsigned i=0;i<RawSectors;++i)
+                std::memmove(cache.bytes+i*RawSectorBytes,
+                    cache.bytes+i*(16+RawSectorBytes)+16,RawSectorBytes);
+            return commit(cache,index*RawTrackBytes,cache.bytes,RawTrackBytes);
+        }
+        // Standard/Extended DSK with the same allocated track size. Build
+        // the track descriptor and compact payload, keeping physical order.
+        uint8_t header[256]{};
+        std::memcpy(header,"Track-Info\r\n",12);
+        header[0x10]=uint8_t(index/2); header[0x11]=uint8_t(index&1);
+        header[0x12]=1; header[0x13]=2; // 250 kbit/s, MFM
+        header[0x14]=1; header[0x15]=RawSectors; header[0x16]=0x36; header[0x17]=0xe5;
+        for (unsigned i=0;i<RawSectors;++i) {
+            auto* src=cache.bytes+i*(16+RawSectorBytes);
+            auto* id=header+0x18+8*i;
+            std::memcpy(id,src,4);
+            id[5]=src[7]?0x40:0;
+            id[7]=1; // actual length 256 (also valid for standard DSK)
+            std::memmove(cache.bytes+i*RawSectorBytes,src+16,RawSectorBytes);
+        }
+        std::memmove(cache.bytes+256,cache.bytes,RawTrackBytes);
+        std::memcpy(cache.bytes,header,sizeof header);
+        return commit(cache,offsets_[index],cache.bytes,StandardTrackBytes);
     }
 private:
     bool commit(Cache& cache, uint32_t offset, const uint8_t* src, unsigned n) {
@@ -352,6 +444,7 @@ public:
         case 0xdc:
             // Same approximation as MAME: DC bit 2 not decoded.
             if (drive_ != (value & 3)) { abortTransfer(); addressIndex_=0; }
+            if (formatting_ && !(value & 0x80)) abortTransfer();
             drive_=value & 3; motor_=(value & 0x80)!=0; break;
         case 0xdd:
             if (side_ != (value & 1)) { abortTransfer(); addressIndex_=0; }
@@ -368,10 +461,10 @@ private:
     uint8_t cylinder_[DriveCount]{}, drive_=0, side_=0, track_=0, sector_=1, data_=0;
     uint8_t command_=0, status_=0, finalStatus_=0, address_[6]{};
     unsigned addressIndex_=0, rotation_=0, delay_=0, pos_=0, length_=0;
-    unsigned searchTicks_=0;
+    unsigned searchTicks_=0, formatBytes_=0;
     uint8_t searchStatus_=0;
     int direction_=1;
-    bool type1_=true, motor_=false, singleDensity_=false, multi_=false;
+    bool type1_=true, motor_=false, singleDensity_=false, multi_=false, formatting_=false;
     const uint8_t* transfer_=nullptr;
     uint8_t* writeHeader_=nullptr;
     bool ready() const { return inserted(drive_); }
@@ -385,7 +478,8 @@ private:
     }
     void clearTransfer() {
         // An interrupted write only touched RAM. Discard the staging cache.
-        if (writeHeader_) cache_.invalidate();
+        if (writeHeader_ || formatting_) cache_.invalidate();
+        formatting_=false; formatBytes_=0;
         writeHeader_=nullptr;
         transfer_=nullptr; pos_=length_=delay_=searchTicks_=0;
         multi_=false; finalStatus_=searchStatus_=0;
@@ -444,8 +538,15 @@ private:
             if ((v & 1) && !disks_[drive_].supportsDeletedWrite()) { status_=WriteFault; return; }
             multi_=hi==0xb; loadSector(true); return;
         }
-        // Formatting is not yet supported, even on writable images.
-        if (hi==0xf) { status_=Protect; return; }
+        if (hi==0xf) {
+            if (!writable(drive_)) { status_=Protect; return; }
+            if (singleDensity_ || !disks_[drive_].canFormat(unsigned(cylinder_[drive_])*2+side_)) {
+                status_=WriteFault; return;
+            }
+            cache_.invalidate(); formatting_=true;
+            status_=Busy|Drq; delay_=FirstDrqTicks;
+            return;
+        }
         if (hi==0xc) { readAddress(); return; }
         // Raw Read Track (including address marks/gaps) is not implemented.
         status_=Rnf;
@@ -509,7 +610,18 @@ private:
     }
     void writeData(uint8_t v) {
         if (!(status_ & Busy)) { data_=v; return; }
-        if (!writeHeader_ || delay_) return;
+        if (delay_) return;
+        if (formatting_) {
+            data_=v;
+            cache_.bytes[D88::FormatInputOffset+pos_++]=v;
+            formatBytes_+=v==0xf7 ? 2 : 1;
+            if (formatBytes_<D88::MfmTrackBytes) return;
+            const bool ok=formatBytes_==D88::MfmTrackBytes &&
+                disks_[drive_].formatTrack(unsigned(cylinder_[drive_])*2+side_,cache_,pos_);
+            status_=ok ? 0 : WriteFault;
+            clearTransfer(); return;
+        }
+        if (!writeHeader_) return;
         data_=v;
         writeHeader_[16+pos_++]=v;
         if (pos_ != length_) return;

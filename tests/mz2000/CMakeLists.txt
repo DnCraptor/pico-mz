@@ -79,6 +79,10 @@ add_executable(new_disk_test new_disk_test.cpp)
 target_include_directories(new_disk_test PRIVATE "${MZ_SRC}/..")
 add_test(NAME new_disk COMMAND new_disk_test)
 
+add_executable(fdc_format_test fdc_format_test.cpp)
+target_include_directories(fdc_format_test PRIVATE "${MZ_SRC}")
+add_test(NAME fdc_format COMMAND fdc_format_test)
+
 option(MZ_CPU_TEST "Build Z80 integration test (selected backend)" OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/MzZ80.cmake")
 if(MZ_CPU_TEST)

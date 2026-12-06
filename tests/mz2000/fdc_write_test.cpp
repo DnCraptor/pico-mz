@@ -87,7 +87,7 @@ int main() {
     CHECK(raw.lastOffset==31*256 && raw.lastSize==256 && raw.writes==1);
     for(unsigned i=0;i<raw.bytes.size();++i)CHECK(raw.bytes[i]==(i>=31*256&&i<32*256?uint8_t(0x70+i):0));
     read(16,256,0x70);CHECK(status()==0);out(0xda,16);cmd(0xa1);CHECK(status()==Fdc::WriteFault);
-    CHECK(raw.writes==1);cmd(0xf0);CHECK(status()==Fdc::Protect);
+    CHECK(raw.writes==1);cmd(0xf0);CHECK(status()==Fdc::Busy);cmd(0xd0);CHECK(status()==0);
     // Read-only and header-protected images never call writer.
     select(3);cmd(0);CHECK(status()&Fdc::Protect);cmd(0xa0);CHECK(status()==Fdc::Protect);CHECK(!protectedDisk.writes);
     mount(other,2,D88::Format::D88,nullptr);select(2);cmd(0xa0);CHECK(status()==Fdc::Protect);
