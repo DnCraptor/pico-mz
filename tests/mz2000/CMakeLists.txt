@@ -55,6 +55,10 @@ add_executable(multi_tape_test multi_tape_test.cpp)
 target_link_libraries(multi_tape_test PRIVATE mz_machine)
 add_test(NAME multi_tape COMMAND multi_tape_test)
 
+add_executable(apss_test apss_test.cpp)
+target_link_libraries(apss_test PRIVATE mz_machine)
+add_test(NAME apss COMMAND apss_test)
+
 add_executable(fdc_test fdc_test.cpp)
 target_link_libraries(fdc_test PRIVATE mz_machine)
 add_test(NAME fdc COMMAND fdc_test)

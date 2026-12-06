@@ -166,7 +166,7 @@ void MZ_HOT(out) Machine::out(uint16_t port, uint8_t v) {
 void MZ_HOT(tick) Machine::tick() {
     if (audioSink_) {
         int16_t sample;
-        if (beeper_.tick(speaker(), sample, tapeMonitor_ && tape_.readData())) audioSink_(sample);
+        if (beeper_.tick(speaker(), sample, tapeMonitor_ && tape_.monitorData())) audioSink_(sample);
     }
     tape_.tick();
     if (fdc_.inserted()) fdc_.advance(1);

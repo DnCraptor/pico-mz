@@ -37,10 +37,11 @@ public:
     }
     void eject() {
         inserted_ = false; image_ = nullptr; count_ = record_ = 0;
-        mode_ = Mode::Stop; seg_ = End; offset_ = index_ = 0;
+        mode_ = Mode::Stop; seg_ = End; offset_ = index_ = 0; apssPending_ = 0;
     }
     void rewind() {
         lines_ = 0xff;
+        apssPending_ = 0;
         mode_ = Mode::Stop;
         record_ = 0;
         seg_ = inserted_ ? 0 : End;
@@ -52,7 +53,14 @@ public:
     bool playing() const { return mode_ == Mode::Play; }
     bool atEnd() const { return seg_ == End; }
     bool moving() const { return mode_ != Mode::Stop; }
-    bool readData() const { return playing() && !atEnd() && offset_ < high_; }
+    // APSS-P engages the head during winding. The guest, not the deck,
+    // detects the gap through PB6 and issues STOP (MZ-1Z001 at 04B1h).
+    bool readData() const {
+        return (playing() || mode_ == Mode::SearchForward || mode_ == Mode::SearchRewind) &&
+            !atEnd() && offset_ < high_;
+    }
+    // The emulator's optional tape audio remains silent during all winding.
+    bool monitorData() const { return playing() && !atEnd() && offset_ < high_; }
     uint8_t portB() const {
         if (!inserted_) return 0x38;
         // Present, write protected; end sensor active low.
@@ -62,10 +70,19 @@ public:
     void controls(uint8_t old, uint8_t value) {
         lines_ = value;
         if (!inserted_) return;
+        // Buttons act on release, but APSS preparation belongs to the press.
+        // BASIC writes 7Fh (prepare), FDh (FF pressed, PA7 released), FFh.
+        // Preserve the intent even though PA7 is already high on release.
+        const uint8_t fell = uint8_t(old & ~value & 3);
+        apssPending_ = uint8_t((apssPending_ & ~fell) |
+            ((old & value & 0x80) ? 0 : fell));
         const uint8_t rose = uint8_t(~old & value);
-        if (rose & 8) { mode_ = Mode::Stop; return; }
-        if (rose & 1) startRewind();
-        else if (rose & 2) mode_ = atEnd() ? Mode::Stop : Mode::Forward;
+        const uint8_t search = apssPending_ & rose;
+        apssPending_ &= uint8_t(~rose);
+        if (rose & 8) { apssPending_ = 0; mode_ = Mode::Stop; return; }
+        if (rose & 1) startRewind((search & 1) != 0);
+        else if (rose & 2) mode_ = atEnd() ? Mode::Stop :
+            (search & 2) ? Mode::SearchForward : Mode::Forward;
         if (rose & 4) mode_ = atEnd() ? Mode::Stop : Mode::Play;
     }
     // Advance a constant-control interval. PLAY skips directly to pulse
@@ -83,14 +100,14 @@ public:
             }
         }
     }
-    // Emit constant RDATA intervals before advancing the tape clock. PLAY
-    // splits at both edges of each pulse; seeking is silent, including the
+    // Emit constant monitor audio intervals before advancing the tape clock.
+    // PLAY splits at both edges of each pulse; seeking is silent, including the
     // tick on which a seek ends and automatic playback starts.
     template<class Sink> void advanceMonitored(unsigned ticks, Sink sink) {
         while (ticks) {
             if (mode_ == Mode::Stop) { sink(ticks, false); return; }
             if (mode_ == Mode::Play) {
-                const bool high = readData();
+                const bool high = monitorData();
                 const unsigned remaining = (high ? high_ : duration_) - offset_;
                 const unsigned n = ticks < remaining ? ticks : remaining;
                 sink(n, high);
@@ -110,12 +127,14 @@ public:
         switch (mode_) {
         case Mode::Stop: return;
         case Mode::Play: advance(1); return;
+        case Mode::SearchForward:
         case Mode::Forward: advance(8); return;
+        case Mode::SearchRewind:
         case Mode::Rewind: retreat(8); return;
         }
     }
 private:
-    enum class Mode : uint8_t { Stop, Play, Forward, Rewind };
+    enum class Mode : uint8_t { Stop, Play, Forward, Rewind, SearchForward, SearchRewind };
     struct Segment {
         const uint8_t* data;
         uint32_t pulses;
@@ -133,7 +152,7 @@ private:
     bool atStart() const { return !record_ && !seg_ && !index_ && !offset_; }
     Mode mode_ = Mode::Stop;
     bool inserted_ = false;
-    uint8_t lines_ = 0xff;
+    uint8_t lines_ = 0xff, apssPending_ = 0;
     unsigned seg_ = End, index_ = 0, offset_ = 0;
     unsigned high_ = 667, duration_ = 1327;
     static uint16_t checksum(const uint8_t* p, unsigned n) {
@@ -178,10 +197,10 @@ private:
         high_ = bit ? 1332 : 667;
         duration_ = bit ? 2662 : 1327;
     }
-    void startRewind() {
+    void startRewind(bool search = false) {
         if (atStart()) {
             mode_ = (lines_ & 0x40) ? Mode::Stop : Mode::Play;
-        } else mode_ = Mode::Rewind;
+        } else mode_ = search ? Mode::SearchRewind : Mode::Rewind;
     }
     void advance(unsigned ticks) {
         offset_ += ticks;
