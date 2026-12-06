@@ -34,6 +34,8 @@ inline void applyInput(Machine& m, const InputReport& ps2, const InputReport& us
         bool down = held(matrix[r][b]);
         if (r == 3 && b == 2) down |= held(0x58);
         if (r == 3 && b == 7) down |= held(0x29);
+        // PS/2 set 2 scan 5Dh is reported as EUROPE_1 (32h), not BACKSLASH (31h).
+        if (r == 10 && b == 0) down |= held(0x32);
         if (r == 10 && b == 3) down |= held(0x2a) || held(0x49);
         if (r == 11 && b == 2) down |= held(0xe5);
         if (r == 11 && b == 0) down |= held(0xe6);
