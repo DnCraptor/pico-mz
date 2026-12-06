@@ -52,7 +52,7 @@ static unsigned selectedDrive = 0;
 static const char* browserStatus = "";
 static bool browserOpen = false, suppressGuest = false, restartTiming = false;
 static uint32_t oldBrowserKeys = 0;
-static bool newDiskOpen = false, deleteOpen = false, createTapeOpen = false;
+static bool newDiskOpen = false, deleteOpen = false, createTapeOpen = false, helpOpen = false;
 static mz2000::NewDiskName newDiskName;
 static mz2000::NewDiskLayout newDiskLayout=mz2000::NewDiskLayout::Blank;
 static InputReport oldNamePs2, oldNameUsb;
@@ -470,18 +470,26 @@ void drawBrowser() {
         mountedTape[0]?mountedTape+2:"(empty)");
     char tapeInfo[79]; StatsWriter tw(tapeInfo);
     if (tape.inserted()) {
-        tw.number(tape.recordCount()); tw.text(" records / "); tw.number(tape.size()); tw.text(" bytes");
-        if (tape.recording()) tw.text(" [REC]");
+        if (tape.recording()) tw.text("REC ");
+        if (tape.atEnd()) {
+            tw.text("EOT / "); tw.number(tape.recordCount()); tw.text(" records");
+        } else {
+            const unsigned record=tape.positionRecord();
+            tw.text("Record "); tw.number(record+1); tw.put('/'); tw.number(tape.recordCount());
+            char name[18];
+            tw.text(": "); tw.text(tape.recordName(record,name)?name:"[name I/O error]");
+        }
         if (tape.recordResult()==mz2000::TapeRecorder::Result::Invalid) tw.text(" [REC ERROR]");
         if (tape.recordResult()==mz2000::TapeRecorder::Result::Full) tw.text(" [FULL]");
         if (tape.recordResult()==mz2000::TapeRecorder::Result::IoError) tw.text(" [SD ERROR]");
         if (tape.ioFault()) tw.text(" [REMOUNT]");
     }
+    messageText(slot,24,6,tapeInfo);
     char page[79];
     StatsWriter w(page);
     w.text("MZ-2000 MEDIA  Page "); w.number(browser.first / mz2000::TapeBrowser::Rows + 1);
     if (browser.more) w.text(" +");
-    w.text("  Ctrl+F8 tape audio: ");
+    w.text("  Tape audio: ");
     w.text(machine.tapeMonitor() ? "ON" : "OFF");
     messageText(slot, 0, 7, page);
     for (unsigned drive=0; drive<DriveCount; ++drive) {
@@ -489,21 +497,47 @@ void drawBrowser() {
         prefix[0] = drive == selectedDrive ? '>' : ' ';
         prefix[7] = char('1' + drive);
         prefix[10] = machine.fdc().writable(drive) ? 'W' : 'O';
-        browserText(slot, 24 + drive * 8, drive == selectedDrive ? 6 : 7, prefix,
+        browserText(slot, 32 + drive * 8, drive == selectedDrive ? 6 : 7, prefix,
                     mountedDisk[drive][0] ? mountedDisk[drive] + 2 : "(empty)");
     }
+    static_assert(64 + mz2000::TapeBrowser::Rows * 8 == 184, "Browser rows overlap status");
     for (unsigned i = 0; i < browser.count; ++i) {
         const auto& e = browser.entries[i];
         const bool selected = i == browser.selected;
-        browserText(slot, 56 + i * 8, selected ? 6 : e.directory ? 5 : 7,
+        browserText(slot, 64 + i * 8, selected ? 6 : e.directory ? 5 : 7,
             selected ? (e.directory ? "> [D] " : ">     ") : (e.directory ? "  [D] " : "      "), e.name);
     }
-    if (!browser.count) messageText(slot, 56, 7, "(no matching entries)");
-    browserText(slot, 168, 6, "", *browserStatus?browserStatus:tapeInfo);
-    messageText(slot, 176, 7, "Up/Down PgUp/PgDn Backspace: parent R: refresh B: new tape");
-    messageText(slot, 184, 7, "Enter: insert/run DAT  Alt+Enter: run MZT/MZF  Shift: reset  Ctrl: RW");
-    messageText(slot, 192, 7, "1-4: drive N: new D/E: eject Del: delete F11: reset Esc/F10: exit");
+    if (!browser.count) messageText(slot, 64, 7, "(no matching entries)");
+    browserText(slot, 184, 6, "", browserStatus);
+    messageText(slot, 192, 7, "F1: Help");
     queue_add_blocking(&readyFrames, &slot);
+}
+void drawHelp() {
+    uint8_t slot;
+    queue_remove_blocking(&freeFrames,&slot);
+    statsDrawn[slot]=false;
+    std::memset(frames[slot],0,sizeof frames[slot]);
+    messageText(slot,0,6,"MEDIA BROWSER HELP");
+    messageText(slot,16,7,"Up/Down, PgUp/PgDn  Select file / page");
+    messageText(slot,24,7,"Backspace / Left    Parent directory");
+    messageText(slot,32,7,"R                   Refresh directory");
+    messageText(slot,40,7,"Enter               Insert RO / open folder / run DAT");
+    messageText(slot,48,7,"Ctrl+Enter          Insert RW");
+    messageText(slot,56,7,"Shift+Enter         Insert and reset (Ctrl: RW)");
+    messageText(slot,64,7,"Alt+Enter           Direct launch MZT/MZF");
+    messageText(slot,72,7,"1-4                 Select disk drive");
+    messageText(slot,80,7,"N / D               New disk / eject disk");
+    messageText(slot,88,7,"B / E               New cassette / eject cassette");
+    messageText(slot,96,7,"Home / End          Tape beginning / end");
+    messageText(slot,104,7,"[ / ]               Previous / next tape record");
+    messageText(slot,112,7,"Ctrl+F8             Tape audio on/off");
+    messageText(slot,120,7,"Delete              Delete selected file (confirmation)");
+    messageText(slot,128,7,"F11                 Reset guest, rewind tape");
+    messageText(slot,136,7,"Esc / F10           Resume guest (from browser)");
+    messageText(slot,152,6,"Tape positioning stops motion; no reset or reopen.");
+    messageText(slot,160,6,"Stop recording before moving or ejecting a tape.");
+    messageText(slot,192,7,"F1 / Esc / F10: Return to browser");
+    queue_add_blocking(&readyFrames,&slot);
 }
 void drawNewDisk() {
     uint8_t slot;
@@ -555,6 +589,7 @@ void drawDelete() {
 }
 void openBrowser(const char* status) {
     browserOpen = true;
+    helpOpen = false;
     machine.releaseKeys();
     browserStatus = readBrowserPage() ? status : "Cannot read directory; R to retry or Backspace";
     drawBrowser();
@@ -562,6 +597,7 @@ void openBrowser(const char* status) {
 void closeBrowser(bool reset) {
     if (reset) { machine.powerOn(); cpu.reset(); restartTiming = true; }
     browserOpen = false;
+    helpOpen = false;
     suppressGuest = true;
     machine.releaseKeys();
     // Both slots may have held a menu; restore all guest rows on reuse.
@@ -577,7 +613,8 @@ bool anyGuestKey() {
 }
 enum BrowserKey : uint32_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
     Enter=32, Escape=64, Eject=128, Refresh=256, EjectDisk=512,
-    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192, NewDisk=16384, DeleteFile=32768, BlankTape=65536 };
+    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192, NewDisk=16384, DeleteFile=32768, BlankTape=65536,
+    Help=131072, TapeHome=262144, TapeEnd=524288, TapePrev=1048576, TapeNext=2097152 };
 uint32_t browserKeys() {
     return (held(0x52) ? Up : 0) | (held(0x51) ? Down : 0) |
         (held(0x4b) ? PgUp : 0) | (held(0x4e) ? PgDown : 0) |
@@ -588,14 +625,29 @@ uint32_t browserKeys() {
         (held(0x1e) ? Drive1 : 0) | (held(0x1f) ? Drive2 : 0) |
         (held(0x20) ? Drive3 : 0) | (held(0x21) ? Drive4 : 0) |
         (held(0x11) ? NewDisk : 0) | (held(0x4c) ? DeleteFile : 0) |
-        (held(0x05) ? BlankTape : 0);
+        (held(0x05) ? BlankTape : 0) | (held(0x3a) ? Help : 0) |
+        (held(0x4a) ? TapeHome : 0) | (held(0x4d) ? TapeEnd : 0) |
+        (held(0x2f) ? TapePrev : 0) | (held(0x30) ? TapeNext : 0);
 }
 void handleBrowser(uint32_t edges) {
     if (!edges) return;
     if (edges & Escape) { closeBrowser(false); return; }
+    if (edges & Help) { helpOpen=true; drawHelp(); return; }
     browserStatus = "";
     bool scan = false;
-    if (edges & (Drive1 | Drive2 | Drive3 | Drive4)) {
+    if (edges & (TapeHome | TapeEnd | TapePrev | TapeNext)) {
+        using Tape=mz2000::Tape;
+        const auto action=(edges & TapeHome)?Tape::Seek::Home:
+            (edges & TapeEnd)?Tape::Seek::End:
+            (edges & TapePrev)?Tape::Seek::Previous:Tape::Seek::Next;
+        switch(machine.tape().seek(action)) {
+        case Tape::SeekResult::Ok: break;
+        case Tape::SeekResult::NoTape: browserStatus="No cassette inserted"; break;
+        case Tape::SeekResult::Recording: browserStatus="Stop recording in guest first"; break;
+        case Tape::SeekResult::IoError: browserStatus="Tape SD error; remount cassette"; break;
+        }
+    }
+    else if (edges & (Drive1 | Drive2 | Drive3 | Drive4)) {
         for (unsigned drive=0; drive<DriveCount; ++drive)
             if (edges & (Drive1 << drive)) { selectedDrive=drive; break; }
     }
@@ -768,6 +820,12 @@ void inputTick() {
     }
     if (newDiskOpen) { handleNewDisk(edges,reloadEdge); return; }
     if (deleteOpen) { handleDelete(edges,reloadEdge || resetEdge); return; }
+    if (helpOpen) {
+        if (reloadEdge || (edges & (Help | Escape))) {
+            helpOpen=false; drawBrowser();
+        }
+        return; // Modal: do not execute guest reset, media or navigation keys.
+    }
     if (tapeMonitorEdge) {
         machine.setTapeMonitor(!machine.tapeMonitor());
         machine.releaseKeys();

@@ -8,7 +8,7 @@ namespace mz2000 {
 // native encoding. No allocation, sorting or arbitrary limit on file count.
 class TapeBrowser {
 public:
-    static constexpr unsigned Rows = 14, NameCapacity = 256, PathCapacity = 512;
+    static constexpr unsigned Rows = 15, NameCapacity = 256, PathCapacity = 512;
     struct Entry { char name[NameCapacity]; bool directory; };
     char path[PathCapacity] = "0:/mz";
     Entry entries[Rows]{};

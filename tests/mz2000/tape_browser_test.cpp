@@ -114,17 +114,17 @@ int main() {
           std::string(b.entries[1].name) == "disk.DsK");
     check(!b.parent());
     scan(b, 99);
-    check(b.count == 14 && b.more && b.entries[0].directory);
-    check(std::string(b.entries[13].name) == "tape 12.mzt");
+    check(b.count == 15 && b.more && b.entries[0].directory);
+    check(std::string(b.entries[14].name) == "tape 13.MZF");
     check(b.nextPage()); scan(b, 99);
-    check(b.first == 14 && b.count == 14 && b.more && b.selected == 0);
-    check(std::string(b.entries[0].name) == "tape 13.MZF");
+    check(b.first == 15 && b.count == 15 && b.more && b.selected == 0);
+    check(std::string(b.entries[0].name) == "tape 14.mzt");
     while (b.nextPage()) scan(b, 99);
-    check(b.first == 98 && b.count == 2 && !b.more);
-    check(std::string(b.entries[1].name) == "tape 98.mzt");
+    check(b.first == 90 && b.count == 10 && !b.more);
+    check(std::string(b.entries[9].name) == "tape 98.mzt");
     check(b.prevPage()); scan(b, 99);
-    check(b.first == 84 && b.count == 14);
-    b.selected = 13; scan(b, 86); check(b.count == 3 && b.selected == 2);
+    check(b.first == 75 && b.count == 15);
+    b.selected = 14; scan(b, 86); check(b.count == 12 && b.selected == 11);
     check(b.enter("Games"));
     check(std::string(b.path) == "0:/mz/Games" && b.first == 0 && b.selected == 0);
     char joined[TapeBrowser::PathCapacity];
@@ -138,10 +138,10 @@ int main() {
     check(b.parent());
     check(!b.enter(std::string(256, 'x').c_str()));
     // A full final page must not imply another page.
-    scan(b, 13); check(b.count == 14 && !b.more);
+    scan(b, 14); check(b.count == 15 && !b.more);
     // No fixed total-file limit: reach entries far past a conventional list cap.
     scan(b, 3000);
     for (unsigned i = 0; i < 150; ++i) { check(b.nextPage()); scan(b, 3000); }
-    check(b.first == 2100 && std::string(b.entries[0].name) == "tape 2099.MZF");
+    check(b.first == 2250 && std::string(b.entries[0].name) == "tape 2249.MZF");
     std::puts("tape browser: PASS");
 }

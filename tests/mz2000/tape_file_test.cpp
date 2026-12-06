@@ -84,7 +84,65 @@ static void mount(File& f,bool rw=true) {
     CHECK(m.tape().insertFile(&f,File::read,f.bytes.size(),rw?File::write:nullptr,
         rw?File::resize:nullptr,rw?File::sync:nullptr)==Tape::Mount::Ok);
 }
+static void testSeek() {
+    using Seek=Tape::Seek;
+    using Result=Tape::SeekResult;
+    auto& t=m.tape(); t.eject(); m.powerOn();
+    CHECK(t.seek(Seek::Home)==Result::NoTape);
+    File f; mount(f);
+    CHECK(t.seek(Seek::Home)==Result::Ok && t.atEnd());
+    auto a=record(7,'A'), b=record(9,'B'), c=record(3,'C');
+    a[2]=0x0d; b[2]=0x80; b[3]=' '; b[4]=0x0d;
+    writeRecord(a); writeRecord(b); writeRecord(c);
+    CHECK(t.positionRecord()==3 && t.atEnd());
+    const auto saved=f.bytes; const auto writes=f.writes, syncs=f.syncs;
+    char name[18]; CHECK(!t.recordName(3,name));
+    CHECK(t.seek(Seek::Previous)==Result::Ok && t.positionRecord()==2);
+    CHECK(t.recordName(2,name)&&!std::strcmp(name,"C"));
+    CHECK(!t.moving()&&!t.atEnd());
+    CHECK(t.seek(Seek::Previous)==Result::Ok && t.positionRecord()==1);
+    CHECK(t.recordName(1,name)&&!std::strcmp(name,"B?"));
+    CHECK(t.seek(Seek::Home)==Result::Ok && t.positionRecord()==0);
+    CHECK(t.recordName(0,name)&&!std::strcmp(name,"A"));
+    CHECK(t.seek(Seek::Previous)==Result::Ok && t.positionRecord()==0);
+    // The gap after a directly loaded record belongs to the next record.
+    t.consumeFirstRecord(); CHECK(t.positionRecord()==1 && !t.atEnd());
+    CHECK(t.seek(Seek::Next)==Result::Ok && t.positionRecord()==2);
+    t.consumeFirstRecord(); CHECK(t.seek(Seek::Previous)==Result::Ok && t.positionRecord()==0);
+    f.failRead=f.reads; CHECK(!t.recordName(0,name) && !t.ioFault());
+    CHECK(t.positionRecord()==0 && !t.moving());
+    button(4); CHECK(t.playing()); t.advanceTicks(667); CHECK(!t.readData());
+    CHECK(t.seek(Seek::Next)==Result::Ok && t.positionRecord()==1 && !t.moving());
+    // Seeking to a record starts exactly on the first short leader pulse.
+    button(4); CHECK(t.readData()); t.advanceTicks(666); CHECK(t.readData());
+    t.advanceTicks(1); CHECK(!t.readData());
+    CHECK(t.seek(Seek::End)==Result::Ok && t.positionRecord()==3 && t.atEnd());
+    CHECK(t.seek(Seek::Next)==Result::Ok && t.atEnd());
+    // REW from the new EOT must traverse the last record, not stale segments.
+    button(1); t.advanceTicks(1); CHECK(!t.atEnd()&&t.positionRecord()==2);
+    CHECK(t.seek(Seek::End)==Result::Ok && !t.moving());
+    CHECK(f.bytes==saved && f.writes==writes && f.syncs==syncs && t.writable());
+    // A UI seek does not reset the guest's REC line. A following PLAY can
+    // append immediately at EOT, with no re-arming or reopening the file.
+    m.out(0xe3,0x0c); CHECK(t.seek(Seek::Home)==Result::Ok);
+    CHECK(t.seek(Seek::End)==Result::Ok); button(4); CHECK(t.recording());
+    block(c.data(),128,40);
+    CHECK(t.seek(Seek::Home)==Result::Recording && t.recording());
+    block(c.data()+128,c.size()-128,20); button(8); m.out(0xe3,0x0d);
+    CHECK(t.recordCount()==4 && t.recordResult()==TapeRecorder::Result::Complete);
+    // A failed write that cannot be rolled back must remain blocked.
+    f.failResize=true; writeRecord(a,true);
+    CHECK(t.ioFault() && t.seek(Seek::Home)==Result::IoError);
+    t.eject(); f.bytes.resize(saved.size()+c.size()); mount(f);
+
+    CHECK(t.seek(Seek::Home)==Result::Ok && t.recordCount()==4 && t.writable());
+    // The newly appended record is available without remounting.
+    CHECK(t.seek(Seek::End)==Result::Ok && t.seek(Seek::Previous)==Result::Ok);
+    CHECK(t.positionRecord()==3 && t.recordName(3,name)&&!std::strcmp(name,"C"));
+    t.eject();
+}
 int main() {
+    testSeek();
     m.powerOn(); auto& t=m.tape(); File f;
     auto a=record(45001,0x41), b=record(65535,0x42);
     mount(f); CHECK(t.writable()&&t.atEnd()&&(m.in(0xe1)&0x38)==8);

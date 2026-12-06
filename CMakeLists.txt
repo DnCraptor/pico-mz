@@ -44,7 +44,7 @@ set(CPU_MHZ 400)
 #set(CPU_MHZ 500)
 #set(CPU_MHZ 520)
 
-set (PORT_VERSION "0.1.5")
+set (PORT_VERSION "0.1.6")
 
 # Olimex RP2040-PICO-PC: единственный видеовыход — HDMI (libdvi).
 IF(${PICO_BOARD} MATCHES "olimex-pico-pc")

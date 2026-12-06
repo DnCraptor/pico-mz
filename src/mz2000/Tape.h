@@ -143,6 +143,51 @@ public:
         index_ = offset_ = 0;
         if (count_) { loadRecord(0); cachePulse(); }
     }
+    // Host transport controls. Preserve the guest PPI levels; only the
+    // mechanical position, motion and pending APSS button latch change.
+    enum class Seek { Home, End, Previous, Next };
+    enum class SeekResult { Ok, NoTape, Recording, IoError };
+    // Zero-based record under the head (next record while in a gap).
+    // recordCount() denotes EOT, including an inserted blank cassette.
+    unsigned positionRecord() const {
+        return atEnd() ? count_ : record_ + unsigned(seg_ == DataSegments);
+    }
+    SeekResult seek(Seek action) {
+        if (!inserted_) return SeekResult::NoTape;
+        if (recording_) return SeekResult::Recording;
+        if (ioFault_) return SeekResult::IoError;
+        unsigned target = positionRecord();
+        switch (action) {
+        case Seek::Home: target=0; break;
+        case Seek::End: target=count_; break;
+        case Seek::Previous: if (target) --target; break;
+        case Seek::Next: if (target<count_) ++target; break;
+        }
+        mode_=Mode::Stop; apssPending_=0;
+        index_=offset_=0;
+        if (target==count_) {
+            if (count_) loadRecord(count_-1); // REW from EOT uses last record
+            seg_=End;
+        } else {
+            loadRecord(target); seg_=0; cachePulse();
+        }
+        return SeekResult::Ok;
+    }
+    // MZT name is a 17-byte field; CR terminates it. The UI uses an ASCII
+    // font, so replace nonprintable/non-ASCII bytes rather than drawing them.
+    // No change to the playback cache or transport on success or failure.
+    bool recordName(unsigned record, char (&name)[18]) const {
+        name[0]='\0';
+        if (record>=count_ || ioFault_) return false;
+        uint8_t raw[17];
+        if (!readAt(records_[record].offset+1,raw,sizeof raw)) return false;
+        unsigned n=0;
+        for (;n<sizeof raw && raw[n]!=0x0d && raw[n];++n)
+            name[n]=raw[n]>=32 && raw[n]<=126 ? char(raw[n]) : '?';
+        while (n && name[n-1]==' ') --n;
+        name[n]='\0';
+        return true;
+    }
     unsigned recordCount() const { return count_; }
     bool inserted() const { return inserted_; }
     bool playing() const { return mode_ == Mode::Play; }
