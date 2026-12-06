@@ -4,7 +4,7 @@
 #include <cstring>
 
 namespace mz2000 {
-// Read-only D88 and headerless 2D. All drives share one track cache.
+// Read-only D88, CPC/Extended DSK and headerless 2D. All drives share one track cache.
 // D88 offsets and CHRN fields are stored in on-disk order; the inverted
 // MZ CPU bus is handled by Fdc, not by the image reader.
 class D88 {
@@ -12,7 +12,7 @@ public:
     static constexpr unsigned TrackCount = 164, HeaderSize = 0x2b0, CacheSize = 8192;
     using Reader = bool (*)(void*, uint32_t, uint8_t*, unsigned);
     enum class Mount { Ok, Invalid, IoError };
-    enum class Format { D88, Raw2D };
+    enum class Format { D88, Raw2D, Dsk };
     static constexpr unsigned RawTracks=80, RawSectors=16, RawSectorBytes=256;
     static constexpr unsigned RawTrackBytes=RawSectors*RawSectorBytes, RawSize=RawTracks*RawTrackBytes;
     struct Sector {
@@ -38,12 +38,13 @@ public:
     Mount mount(Reader reader, void* context, uint32_t size, Format format = Format::D88) {
         eject();
         if (!reader) return Mount::Invalid;
-        raw_ = format == Format::Raw2D;
-        if (raw_) {
+        format_ = format;
+        if (format == Format::Raw2D) {
             if (size != RawSize) return Mount::Invalid;
             size_=size; context_=context; reader_=reader;
             return Mount::Ok;
         }
+        if (format == Format::Dsk) return mountDsk(reader, context, size);
         if (size < HeaderSize) return Mount::Invalid;
         uint8_t h[HeaderSize];
         if (!reader(context, 0, h, sizeof h)) return Mount::IoError;
@@ -73,10 +74,10 @@ public:
     // returned for a malformed track; partial reads never become cache hits.
     bool track(unsigned index, Cache& cache) const {
         if (!inserted() || index >= TrackCount) return false;
-        if (raw_ ? index >= RawTracks : !offsets_[index]) return false;
+        if (format_ == Format::Raw2D ? index >= RawTracks : !offsets_[index]) return false;
         if (cache.owner == this && cache.track == index) return true;
         cache.invalidate();
-        if (raw_) {
+        if (format_ == Format::Raw2D) {
             if (!reader_(context_, index * RawTrackBytes, cache.bytes, RawTrackBytes)) return false;
             // Expand in place, backwards, to the common D88 sector layout.
             // Raw 2D stores physical side 0 then side 1, sectors 1..16.
@@ -94,6 +95,7 @@ public:
         uint32_t end = size_;
         for (auto o : offsets_) if (o > start && o < end) end = o;
         const unsigned span = end - start;
+        if (format_ == Format::Dsk) return trackDsk(index, start, span, cache);
         if (span > CacheSize || !reader_(context_, start, cache.bytes, span)) return false;
         const unsigned n = le16(cache.bytes + 4);
         if (!n || n > span / 16) return false;
@@ -113,7 +115,80 @@ private:
     Reader reader_ = nullptr;
     void* context_ = nullptr;
     uint32_t size_ = 0, offsets_[TrackCount]{};
-    bool raw_ = false;
+    Format format_ = Format::D88;
+    bool extended_ = false;
+
+    Mount mountDsk(Reader reader, void* context, uint32_t size) {
+        constexpr unsigned Header = 256;
+        uint8_t h[Header];
+        if (size < Header) return Mount::Invalid;
+        if (!reader(context, 0, h, Header)) return Mount::IoError;
+        extended_ = std::memcmp(h, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34) == 0;
+        if (!extended_ && std::memcmp(h, "MV - CPCEMU Disk-File\r\nDisk-Info\r\n", 34))
+            return Mount::Invalid;
+        const unsigned cylinders=h[0x30], sides=h[0x31];
+        if (!cylinders || cylinders > TrackCount/2 || (sides != 1 && sides != 2))
+            return Mount::Invalid;
+        const unsigned fixed=le16(h+0x32);
+        if (!extended_ && fixed < Header) return Mount::Invalid;
+        if (extended_ && cylinders*sides > Header-0x34) return Mount::Invalid;
+        for (auto& o : offsets_) o=0;
+        uint32_t pos=Header;
+        bool any=false;
+        for (unsigned c=0;c<cylinders;++c) for (unsigned side=0;side<sides;++side) {
+            const unsigned span=extended_ ? unsigned(h[0x34+c*sides+side])*256u : fixed;
+            if (!span) continue; // EDSK unformatted track occupies no bytes
+            if (span < Header || span > size-pos) return Mount::Invalid;
+            offsets_[2*c+side]=pos;
+            pos+=span; any=true;
+        }
+        if (!any || pos != size) return Mount::Invalid;
+        size_=size; context_=context; reader_=reader;
+        return Mount::Ok;
+    }
+    bool trackDsk(unsigned index, uint32_t start, unsigned span, Cache& cache) const {
+        constexpr unsigned Header=256, MaxSectors=(Header-0x18)/8;
+        uint8_t h[Header];
+        if (span < Header || !reader_(context_,start,h,Header) ||
+            std::memcmp(h,"Track-Info\r\n",12)) return false;
+        const unsigned n=h[0x15];
+        if (!n || n>MaxSectors || (!extended_ && h[0x14]>5) || h[0x13]>2) return false;
+        // Standard DSK uses the track's size code; EDSK records each stored length.
+        // Reject multiple weak-sector copies and other oversized sectors; no
+        // silent truncation. Short EDSK sectors are read at their stored length.
+        unsigned payload=0;
+        for (unsigned i=0;i<n;++i) {
+            const uint8_t* id=h+0x18+8*i;
+            if (id[3]>5) return false;
+            const unsigned len=extended_ ? le16(id+6) : 128u<<h[0x14];
+            if (extended_ && len>(128u<<id[3])) return false;
+            if (len>span-Header-payload || len>CacheSize-n*16-payload) return false;
+            payload+=len;
+        }
+        if (payload && !reader_(context_,start+Header,cache.bytes,payload)) return false;
+        // Expand backwards into the common D88 sector representation. No
+        // additional track-sized buffer; track padding is never copied.
+        unsigned src=payload, dst=payload+16*n;
+        for (unsigned i=n;i--;) {
+            const uint8_t* id=h+0x18+8*i;
+            const unsigned len=extended_ ? le16(id+6) : 128u<<h[0x14];
+            src-=len; dst-=len+16;
+            auto* sector=cache.bytes+dst;
+            std::memmove(sector+16,cache.bytes+src,len);
+            std::memset(sector,0,16);
+            for (unsigned k=0;k<4;++k) sector[k]=id[k];
+            sector[4]=uint8_t(n);
+            sector[6]=h[0x13]==1 ? 0x40 : 0; // FM; 0/2 = unknown/MFM
+            sector[7]=(id[5]&0x40) ? 0x10 : 0; // deleted data mark
+            if (id[5]&0x01) sector[8]=0xf0; // missing data mark
+            else if (id[4]&0x01) sector[8]=0xe0; // missing ID address mark
+            else if (!len) sector[8]=0xf0;
+            else if ((id[4]|id[5])&0x20) sector[8]=(id[5]&0x20) ? 0xb0 : 0xa0;
+            sector[14]=uint8_t(len); sector[15]=uint8_t(len>>8);
+        }
+        cache.count=n; cache.track=index; cache.owner=this;
+        return true;
+    }
 };
 
 // MB8877, sector-level first implementation. Register bus D8..DB inverted;

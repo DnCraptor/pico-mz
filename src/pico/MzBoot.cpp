@@ -386,14 +386,15 @@ void handleBrowser(uint16_t edges) {
                 const bool disk = mz2000::TapeBrowser::diskName(e.name);
                 const bool reset = !(held(0xe1) || held(0xe5));
                 const auto format = mz2000::TapeBrowser::rawDiskName(e.name) ?
-                    mz2000::D88::Format::Raw2D : mz2000::D88::Format::D88;
+                    mz2000::D88::Format::Raw2D : mz2000::TapeBrowser::dskName(e.name) ?
+                    mz2000::D88::Format::Dsk : mz2000::D88::Format::D88;
                 switch (disk ? loadDisk(path, selectedDrive, format) : loadTape(path)) {
                 case TapeLoad::Ok:
                     // Inserting a medium must not silently eject any other.
                     // The original IPL chooses the boot medium and drive.
                     closeBrowser(reset); return;
                 case TapeLoad::Missing: browserStatus = "File disappeared; R to refresh"; break;
-                case TapeLoad::Invalid: browserStatus = disk ? "Invalid D88/2D (read-only 2D disk image)" : "Invalid MZT/MZF or larger than 80 KiB"; break;
+                case TapeLoad::Invalid: browserStatus = disk ? "Invalid D88/DSK/2D disk image" : "Invalid MZT/MZF or larger than 80 KiB"; break;
                 case TapeLoad::IoError: browserStatus = "SD read failed; inspect mounted media above"; break;
                 }
             }

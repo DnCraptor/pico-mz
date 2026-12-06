@@ -34,8 +34,15 @@ public:
         return len > 3 && name[len-3] == '.' && name[len-2] == '2' &&
             (name[len-1] == 'd' || name[len-1] == 'D');
     }
+    static bool dskName(const char* name) {
+        if (!validName(name)) return false;
+        const size_t len=std::strlen(name);
+        if (len <= 4 || name[len-4] != '.') return false;
+        const auto lower=[](char c){return c>='A' && c<='Z' ? char(c+32) : c;};
+        return lower(name[len-3])=='d' && lower(name[len-2])=='s' && lower(name[len-1])=='k';
+    }
     static bool diskName(const char* name) {
-        if (rawDiskName(name)) return true;
+        if (rawDiskName(name) || dskName(name)) return true;
         if (!validName(name)) return false;
         const size_t len = std::strlen(name);
         if (len <= 4 || name[len - 4] != '.') return false;

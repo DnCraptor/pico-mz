@@ -30,6 +30,12 @@ int main() {
     check(!TapeBrowser::validName(""));
     check(!TapeBrowser::validName(".."));
     check(TapeBrowser::diskName("disk.D88"));
+    check(TapeBrowser::diskName("disk.DsK"));
+    check(TapeBrowser::dskName("disk.dsk"));
+    check(!TapeBrowser::dskName(".dsk"));
+    check(!TapeBrowser::dskName("../disk.dsk"));
+    check(!TapeBrowser::diskName("disk.dsk.zip"));
+    check(!TapeBrowser::tapeName("disk.dsk"));
     check(TapeBrowser::diskName("disk.2D"));
     check(TapeBrowser::rawDiskName("disk.2d"));
     check(!TapeBrowser::rawDiskName("disk.d88"));
@@ -41,8 +47,9 @@ int main() {
     check(!TapeBrowser::diskName("disk.d88.zip"));
     check(!TapeBrowser::tapeName("disk.D88"));
     TapeBrowser b;
-    b.beginScan(); check(b.offer("disk.D88", false)); b.endScan();
-    check(b.count == 1 && std::string(b.entries[0].name) == "disk.D88");
+    b.beginScan(); check(b.offer("disk.D88", false)); check(b.offer("disk.DsK", false)); b.endScan();
+    check(b.count == 2 && std::string(b.entries[0].name) == "disk.D88" &&
+          std::string(b.entries[1].name) == "disk.DsK");
     check(!b.parent());
     scan(b, 99);
     check(b.count == 14 && b.more && b.entries[0].directory);
