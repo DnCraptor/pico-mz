@@ -66,6 +66,11 @@ public:
         std::memcpy(dst + a + 1, name, b + 1);
         return true;
     }
+    bool selectedFilePath(char (&dst)[PathCapacity]) const {
+        if (selected >= count) return false;
+        const auto& e = entries[selected];
+        return !e.directory && (tapeName(e.name) || diskName(e.name) || datName(e.name)) && join(dst, e.name);
+    }
     bool enter(const char* name) {
         char next[PathCapacity];
         if (!join(next, name)) return false;
@@ -105,4 +110,26 @@ public:
 private:
     uint32_t skipped_ = 0;
 };
+
+// FAT start cluster plus volume identifies a nonempty mounted image even
+// when selected via another spelling (case, OEM names, short FAT alias).
+struct MediaIdentity {
+    const void* volume = nullptr;
+    uint32_t cluster = 0;
+    bool matches(const MediaIdentity& other) const {
+        return volume && cluster && volume == other.volume && cluster == other.cluster;
+    }
+};
+enum class DeleteMedia { Ok, Missing, Protected, Mounted, IoError };
+// Inspect must close its read-only handle before returning. Never call
+// unlink when identity cannot be inspected or when the image is mounted.
+template<class File> DeleteMedia removeMedia(File& file, const char* path,
+        const MediaIdentity* mounted, unsigned count) {
+    MediaIdentity target{};
+    const auto inspected = file.inspect(path, target);
+    if (inspected != DeleteMedia::Ok) return inspected;
+    for (unsigned i = 0; i < count; ++i)
+        if (target.matches(mounted[i])) return DeleteMedia::Mounted;
+    return file.remove(path);
+}
 }

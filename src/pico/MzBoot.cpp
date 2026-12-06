@@ -43,6 +43,7 @@ static bool showStats = false, oldStatsKey = false;
 static bool oldTapeMonitorKey = false;
 static mz2000::TapeBrowser browser;
 static char mountedTape[mz2000::TapeBrowser::PathCapacity]{};
+static mz2000::MediaIdentity mountedTapeId{};
 static constexpr unsigned DriveCount = mz2000::Fdc::DriveCount;
 static char mountedDisk[DriveCount][mz2000::TapeBrowser::PathCapacity]{};
 static FIL diskFile[DriveCount];
@@ -51,7 +52,7 @@ static unsigned selectedDrive = 0;
 static const char* browserStatus = "";
 static bool browserOpen = false, suppressGuest = false, restartTiming = false;
 static uint16_t oldBrowserKeys = 0;
-static bool newDiskOpen = false;
+static bool newDiskOpen = false, deleteOpen = false;
 static mz2000::NewDiskName newDiskName;
 static InputReport oldNamePs2, oldNameUsb;
 static const char* newDiskStatus = "";
@@ -138,6 +139,7 @@ enum class TapeLoad { Ok, Missing, Invalid, IoError, Duplicate, ReadOnly };
 void ejectTape() {
     machine.tape().eject();
     mountedTape[0] = '\0';
+    mountedTapeId = {};
 }
 TapeLoad loadTape(const char* path) {
     FIL f;
@@ -165,9 +167,11 @@ TapeLoad loadTape(const char* path) {
     if (f_lseek(&f, 0) != FR_OK) { f_close(&f); return TapeLoad::IoError; }
     ejectTape();
     const bool readOK = f_read(&f, tapeImage, static_cast<UINT>(size), &n) == FR_OK && n == size;
+    const mz2000::MediaIdentity identity{f.obj.fs, f.obj.sclust};
     const bool closeOK = f_close(&f) == FR_OK;
     if (!readOK || !closeOK) return TapeLoad::IoError;
     if (!machine.tape().insert(tapeImage, size)) return TapeLoad::Invalid;
+    mountedTapeId = identity;
     std::strcpy(mountedTape, path); // all callers use bounded paths or literals
     return TapeLoad::Ok;
 }
@@ -250,6 +254,44 @@ CreateDisk createBlankDisk(const char* path,const char* name) {
     // filename/path already use stack). Only the paused browser uses this.
     static NewDiskFile file{};
     return mz2000::BlankD88::create(file,path,name);
+}
+// FF_FS_LOCK=0 in this port, so f_unlink alone cannot protect open disks.
+// A cached tape has no open FIL, but its FAT identity is retained on insert.
+using mz2000::DeleteMedia;
+using mz2000::MediaIdentity;
+DeleteMedia deleteResult(FRESULT r) {
+    if (r == FR_OK) return DeleteMedia::Ok;
+    if (r == FR_NO_FILE || r == FR_NO_PATH) return DeleteMedia::Missing;
+    if (r == FR_DENIED || r == FR_WRITE_PROTECTED || r == FR_LOCKED) return DeleteMedia::Protected;
+    return DeleteMedia::IoError;
+}
+struct DeleteMediaFile {
+    DeleteMedia inspect(const char* path, MediaIdentity& identity) {
+        {
+            FILINFO info;
+            const auto r = f_stat(path, &info);
+            if (r != FR_OK) return deleteResult(r);
+            if (info.fattrib & (AM_DIR | AM_RDO | AM_HID | AM_SYS)) return DeleteMedia::Protected;
+        }
+        FIL f;
+        const auto r = f_open(&f, path, FA_READ);
+        if (r != FR_OK) return deleteResult(r);
+        identity = {f.obj.fs, f.obj.sclust};
+        // An empty invalid media file is deletable, but a nonempty file
+        // without a valid start cluster cannot be safely identified.
+        const bool valid = identity.volume && (identity.cluster >= 2 || !f_size(&f));
+        const auto closed = f_close(&f);
+        return valid && closed == FR_OK ? DeleteMedia::Ok : DeleteMedia::IoError;
+    }
+    DeleteMedia remove(const char* path) { return deleteResult(f_unlink(path)); }
+};
+DeleteMedia deleteMedia(const char* path) {
+    MediaIdentity mounted[DriveCount+1]{};
+    mounted[0] = mountedTapeId;
+    for (unsigned i=0; i<DriveCount; ++i)
+        if (diskFileOpen[i]) mounted[i+1] = {diskFile[i].obj.fs, diskFile[i].obj.sclust};
+    DeleteMediaFile file;
+    return mz2000::removeMedia(file, path, mounted, DriveCount+1);
 }
 void openBrowser(const char* status = "");
 bool boot() {
@@ -403,7 +445,7 @@ void drawBrowser() {
     browserText(slot, 168, 6, "", browserStatus);
     messageText(slot, 176, 7, "Up/Down PgUp/PgDn  Backspace: parent  R: refresh");
     messageText(slot, 184, 7, "Enter: insert/open/run DAT  Shift+Enter: insert+reset  Ctrl: RW");
-    messageText(slot, 192, 7, "1-4: drive  N: new disk  D/E: eject disk/tape  F11: reset  Esc/F10");
+    messageText(slot, 192, 7, "1-4: drive N: new D/E: eject Del: delete F11: reset Esc/F10: exit");
     queue_add_blocking(&readyFrames, &slot);
 }
 void drawNewDisk() {
@@ -424,6 +466,32 @@ void drawNewDisk() {
     browserText(slot,152,6,"",newDiskStatus);
     messageText(slot,184,7,"Enter: create and insert without reset   Esc/F10: cancel");
     queue_add_blocking(&readyFrames,&slot);
+}
+void drawDelete() {
+    uint8_t slot;
+    queue_remove_blocking(&freeFrames, &slot);
+    statsDrawn[slot] = false;
+    std::memset(frames[slot], 0, sizeof frames[slot]);
+    messageText(slot, 0, 6, "DELETE FILE FROM SD?");
+    // Show the entire target path, without the list's middle ellipsis.
+    char path[mz2000::TapeBrowser::PathCapacity];
+    if (browser.selectedFilePath(path)) {
+        const char* p = path + 2;
+        for (unsigned y = 24; *p; y += 8) {
+            char line[77];
+            unsigned n = 0;
+            while (*p && n < sizeof line - 1) {
+                const unsigned char c = *p++;
+                line[n++] = c >= 32 && c <= 126 ? char(c) : '?';
+            }
+            line[n] = '\0';
+            messageText(slot, y, 7, line);
+        }
+    }
+    messageText(slot, 112, 7, "This permanently removes the file from the SD card.");
+    messageText(slot, 128, 7, "Mounted media must be ejected first (D/E).");
+    messageText(slot, 184, 6, "Enter: delete permanently    Esc/F10: cancel");
+    queue_add_blocking(&readyFrames, &slot);
 }
 void openBrowser(const char* status) {
     browserOpen = true;
@@ -449,7 +517,7 @@ bool anyGuestKey() {
 }
 enum BrowserKey : uint16_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
     Enter=32, Escape=64, Eject=128, Refresh=256, EjectDisk=512,
-    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192, NewDisk=16384 };
+    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192, NewDisk=16384, DeleteFile=32768 };
 uint16_t browserKeys() {
     return (held(0x52) ? Up : 0) | (held(0x51) ? Down : 0) |
         (held(0x4b) ? PgUp : 0) | (held(0x4e) ? PgDown : 0) |
@@ -459,7 +527,7 @@ uint16_t browserKeys() {
         (held(0x07) ? EjectDisk : 0) |
         (held(0x1e) ? Drive1 : 0) | (held(0x1f) ? Drive2 : 0) |
         (held(0x20) ? Drive3 : 0) | (held(0x21) ? Drive4 : 0) |
-        (held(0x11) ? NewDisk : 0);
+        (held(0x11) ? NewDisk : 0) | (held(0x4c) ? DeleteFile : 0);
 }
 void handleBrowser(uint16_t edges) {
     if (!edges) return;
@@ -474,6 +542,13 @@ void handleBrowser(uint16_t edges) {
         newDiskName.reset(); newDiskStatus=""; newDiskOpen=true;
         oldNamePs2=ps2Report; oldNameUsb=usbReport; // do not type the opening N
         drawNewDisk(); return;
+    }
+    else if (edges & DeleteFile) {
+        char path[mz2000::TapeBrowser::PathCapacity];
+        if (browser.selectedFilePath(path)) {
+            deleteOpen = true; drawDelete(); return;
+        }
+        browserStatus = "Select a media file (not a directory)";
     }
     else if (edges & Parent) scan = browser.parent();
     else if (edges & Refresh) scan = true;
@@ -560,6 +635,30 @@ void handleNewDisk(uint16_t edges, bool cancel) {
     }
     oldNamePs2=ps2Report; oldNameUsb=usbReport;
 }
+void handleDelete(uint16_t edges, bool cancel) {
+    if (cancel || (edges & Escape)) {
+        deleteOpen = false; browserStatus = "Delete cancelled"; drawBrowser(); return;
+    }
+    if (!(edges & Enter)) return;
+    deleteOpen = false;
+    char path[mz2000::TapeBrowser::PathCapacity];
+    if (!browser.selectedFilePath(path)) browserStatus = "No valid media file selected";
+    else {
+        switch (deleteMedia(path)) {
+        case DeleteMedia::Ok:
+            browserStatus = "File deleted";
+            if (browser.count == 1 && browser.prevPage())
+                browser.selected = mz2000::TapeBrowser::Rows - 1;
+            break;
+        case DeleteMedia::Missing: browserStatus = "File disappeared"; break;
+        case DeleteMedia::Protected: browserStatus = "File protected; not deleted"; break;
+        case DeleteMedia::Mounted: browserStatus = "Eject mounted disk/tape before deleting"; break;
+        case DeleteMedia::IoError: browserStatus = "SD error while deleting; inspect directory"; break;
+        }
+        if (!readBrowserPage()) browserStatus = "Cannot read directory; R to retry";
+    }
+    drawBrowser();
+}
 void inputTick() {
     tuh_task();
     ps2.tick();
@@ -580,6 +679,7 @@ void inputTick() {
         while (true) tight_loop_contents();
     }
     if (newDiskOpen) { handleNewDisk(edges,reloadEdge); return; }
+    if (deleteOpen) { handleDelete(edges,reloadEdge || resetEdge); return; }
     if (tapeMonitorEdge) {
         machine.setTapeMonitor(!machine.tapeMonitor());
         machine.releaseKeys();

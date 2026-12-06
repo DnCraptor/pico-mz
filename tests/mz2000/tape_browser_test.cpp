@@ -19,7 +19,62 @@ static void scan(TapeBrowser& b, unsigned files) {
     }
     b.endScan();
 }
+using mz2000::DeleteMedia;
+using mz2000::MediaIdentity;
+struct DeleteProbe {
+    MediaIdentity identity{};
+    DeleteMedia inspection=DeleteMedia::Ok, removal=DeleteMedia::Ok;
+    unsigned inspected=0, removed=0;
+    std::string path;
+    DeleteMedia inspect(const char* p, MediaIdentity& out) {
+        ++inspected; path=p; out=identity; return inspection;
+    }
+    DeleteMedia remove(const char* p) {
+        check(path==p); ++removed; return removal;
+    }
+};
+static void testDelete() {
+    TapeBrowser b;
+    char path[TapeBrowser::PathCapacity];
+    check(!b.selectedFilePath(path));
+    b.beginScan(); check(b.offer("Folder.d88",true));
+    check(b.offer("DISK MONITOR.D88",false)); check(b.offer("boot.MZT",false));
+    check(b.offer("basic.dat",false)); b.endScan();
+    check(!b.selectedFilePath(path));
+    b.selected=1;
+    check(b.selectedFilePath(path) && std::string(path)=="0:/mz/DISK MONITOR.D88");
+    int vol=0, other=0;
+    MediaIdentity mounted[]={{&vol,100},{&vol,101},{&vol,102},{&vol,103},{&vol,104}};
+    DeleteProbe f;
+    for (const auto& id:mounted) {
+        f.identity=id;
+        check(mz2000::removeMedia(f,path,mounted,5)==DeleteMedia::Mounted);
+        // Alias spelling of the same file must not bypass the guard.
+        check(mz2000::removeMedia(f,"0:/mz/DISKMO~1.D88",mounted,5)==DeleteMedia::Mounted);
+    }
+    check(f.inspected==10 && f.removed==0);
+    for (auto error:{DeleteMedia::Missing,DeleteMedia::Protected,DeleteMedia::IoError}) {
+        f.inspection=error;
+        check(mz2000::removeMedia(f,path,mounted,5)==error && f.removed==0);
+    }
+    f.inspection=DeleteMedia::Ok; f.identity={&other,100};
+    check(mz2000::removeMedia(f,path,mounted,5)==DeleteMedia::Ok && f.removed==1);
+    f.identity={&vol,200}; f.removal=DeleteMedia::IoError;
+    check(mz2000::removeMedia(f,path,mounted,5)==DeleteMedia::IoError && f.removed==2);
+    // Ejected / empty invalid images can be cleaned up.
+    mounted[0]={}; f.identity={&vol,100}; f.removal=DeleteMedia::Ok;
+    check(mz2000::removeMedia(f,path,mounted,5)==DeleteMedia::Ok && f.removed==3);
+    f.identity={&vol,0};
+    check(mz2000::removeMedia(f,path,mounted,5)==DeleteMedia::Ok && f.removed==4);
+    b.selected=2; check(b.selectedFilePath(path) && std::string(path)=="0:/mz/boot.MZT");
+    b.selected=3; check(b.selectedFilePath(path) && std::string(path)=="0:/mz/basic.dat");
+    b.selected=4; check(!b.selectedFilePath(path));
+    check(b.enter(std::string(255,'a').c_str()));
+    b.beginScan(); check(b.offer((std::string(251,'b')+".d88").c_str(),false)); b.endScan();
+    check(!b.selectedFilePath(path)); // combined path exceeds capacity
+}
 int main() {
+    testDelete();
     check(TapeBrowser::tapeName("boot.MZT"));
     check(TapeBrowser::tapeName("some long name.MzF"));
     check(!TapeBrowser::tapeName(".mzt"));
