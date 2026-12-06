@@ -64,8 +64,10 @@ public:
         if(r!=Result::Ok) return r;
         for(unsigned i=0;i<Fdc::DriveCount;++i) {
             const auto* m=p+12+i*12;
-            if(bool(m[9]&1)!=f.inserted(i)) return Result::WrongMedia;
+            // Missing saved media are optional. Never apply an image's
+            // state to a different mounted disk or access mode.
             if(!f.inserted(i)) continue;
+            if(!(m[9]&1)) return Result::WrongMedia;
             const auto& d=f.disks_[i];
             if(get32(m)!=d.fileSize_ || m[8]!=uint8_t(d.format_) ||
                 bool(m[9]&2)!=d.writable()) return Result::WrongMedia;
@@ -87,6 +89,15 @@ public:
         f.type1_=(p[71]&1)!=0; f.motor_=(p[71]&2)!=0;
         f.singleDensity_=(p[71]&4)!=0; f.direction_=(p[71]&8)?1:-1;
         f.rotation_=get32(p+72); f.addressIndex_=get32(p+76);
+        for(unsigned i=0;i<Fdc::DriveCount;++i) {
+            if(!(p[12+i*12+9]&1) || f.inserted(i)) continue;
+            f.cylinder_[i]=0;
+            if(i==f.drive_) {
+                // The selected drive is empty. NOT READY is computed live;
+                // do not retain a successful command or old media phase.
+                f.status_=0; f.rotation_=0; f.addressIndex_=0;
+            }
+        }
         return Result::Ok;
     }
 private:

@@ -87,6 +87,25 @@ int main() {
     bad=good; CpuState::put32(bad.data()+32,1327); reseal(bad); CHECK(restore(b,bad)==Result::Invalid);
     bad=good; bad[37]=255; reseal(bad); CHECK(restore(b,bad)==Result::Invalid);
     CHECK(save(b)==before);
+    // A missing cassette must not prevent restoring RAM/CPU. Preserve PPI
+    // levels, but never recreate the saved motion or touch the original file.
+    button(a,4); a.advanceTicks(1000); a.setPC(0x80);
+    const auto playing=save(a);
+    const unsigned writes=f.writes;
+    b.eject();
+    const auto emptyBefore=save(b);
+    f.fail=true; // the ignored cassette is not readable
+    CHECK(TapeState::validate(b,playing.data(),playing.size())==Result::Ok);
+    CHECK(save(b)==emptyBefore);
+    CHECK(restore(b,playing)==Result::Ok && !b.inserted() && !b.moving());
+    CHECK(b.portB()==0x38 && !b.readData() && !b.monitorData() && f.writes==writes);
+    const auto absent=save(b);
+    CHECK(absent[36]==15 && absent[37]==0 && absent[38]==playing[38]);
+    CHECK(!(absent[39]&3) && (absent[39]&12)==(playing[39]&12));
+    bad=playing; bad[28]^=1; CHECK(restore(b,bad)==Result::Invalid);
+    bad=playing; CpuState::put32(bad.data()+28,UINT32_MAX); reseal(bad);
+    CHECK(restore(b,bad)==Result::Invalid && save(b)==absent);
+    f.fail=false; mount(b,f,true); CHECK(restore(b,before)==Result::Ok);
     // Byte changes with identical population count and size are still rejected.
     const auto old=f.data[128]; f.data[128]=uint8_t((old<<1)|(old>>7));
     CHECK(f.data[128]!=old); CHECK(restore(b,good)==Result::WrongMedia); f.data[128]=old;
@@ -96,7 +115,9 @@ int main() {
     mount(b,f,false); CHECK(restore(b,good)==Result::WrongMedia);
     mount(b,f,true); record(f,17,'D'); mount(b,f,true); CHECK(restore(b,good)==Result::WrongMedia);
     a.eject(); b.eject(); File empty; mount(a,empty,true); mount(b,empty,true);
-    a.setPC(0x80); CHECK(restore(b,save(a))==Result::Ok); button(b,4); CHECK(b.recording());
+    a.setPC(0x80);
+    b.eject(); CHECK(restore(b,save(a))==Result::Ok && !b.inserted() && !b.moving());
+    mount(b,empty,true); CHECK(restore(b,save(a))==Result::Ok); button(b,4); CHECK(b.recording());
     CHECK(TapeState::save(b,untouched.data(),untouched.size())==Result::Busy);
     CHECK(restore(b,save(a))==Result::Busy && b.recording() && empty.writes==0);
     b.eject(); a.eject();

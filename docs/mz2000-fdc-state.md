@@ -26,8 +26,11 @@ file handles or the disk contents. It works without PSRAM.
   length passed at mount; its bounded writer cannot resize the file.
 - Both save and validation fingerprint the **entire** mounted file using a
   512-byte scratch buffer, including any trailing bytes after the first D88
-  disk. The same format, effective RO/RW access, size and CRC32 must match in
-  the same drive. Media are mounted by the caller, not by the codec. No disk
+  disk. For a mounted disk, the format, effective RO/RW access, size and CRC32
+  must match in the same drive. A missing saved disk is ignored: its drive
+  stays empty, its physical cylinder is reset, and a missing selected disk
+  has no saved rotational phase or command status. Media are mounted by the
+  caller, not by the codec. No disk
   writes occur in save, validate or restore.
 - Restore rejects bad or mismatched data before changing FDC state. It
   invalidates the shared track cache; the next normal command reloads the

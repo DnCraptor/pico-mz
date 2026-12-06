@@ -148,8 +148,31 @@ int main() {
     CHECK(save(f)==heads); // rejected operations left controller unchanged
     b.mount(f,1,D88::Format::Dsk,true); CHECK(restore(f,heads)==Result::WrongMedia);
     b.mount(f,1,D88::Format::Dsk,false); CHECK(restore(f,heads)==Result::Ok);
-    f.eject(3); CHECK(restore(f,heads)==Result::WrongMedia);
-    d.mount(f,3,D88::Format::D88); CHECK(restore(f,heads)==Result::Ok);
+    // Missing drives do not block restore; the remaining disks still match.
+    f.eject(3); d.failRead=true;
+    CHECK(FdcState::validate(f,heads.data(),heads.size())==Result::Ok);
+    CHECK(restore(f,heads)==Result::Ok && !f.inserted(3));
+    const auto missing3=save(f);
+    CHECK(!missing3[12+3*12+9] && missing3[63]==0);
+    CHECK(std::memcmp(missing3.data()+12,heads.data()+12,3*12)==0);
+    // The selected drive is also allowed to be absent, without stale phase.
+    f.eject(2); c.failRead=true;
+    CHECK(restore(f,heads)==Result::Ok && !f.inserted(2));
+    CHECK((in(f,0xd8)&Fdc::NotReady)!=0);
+    const auto missingSelected=save(f);
+    CHECK(missingSelected[62]==0 && !get32(missingSelected.data()+72) &&
+          !get32(missingSelected.data()+76));
+    b.bytes.back()^=1; CHECK(restore(f,heads)==Result::WrongMedia); b.bytes.back()^=1;
+    b.failRead=true; CHECK(restore(f,heads)==Result::IoError); b.failRead=false;
+    f.eject(0); f.eject(1); CHECK(restore(f,heads)==Result::Ok && !f.inserted());
+    auto missingBad=heads; missingBad[64]=4;
+    CHECK(restore(f,missingBad)==Result::Invalid);
+    put32(missingBad.data()+8,crc32(missingBad.data()+12,missingBad.size()-12));
+    CHECK(restore(f,missingBad)==Result::Invalid);
+    c.failRead=d.failRead=false;
+    a.mount(f,0,D88::Format::D88); b.mount(f,1,D88::Format::Dsk,false);
+    c.mount(f,2,D88::Format::Raw2D); d.mount(f,3,D88::Format::D88);
+    CHECK(restore(f,heads)==Result::Ok && save(f)==heads);
     auto bad=heads; bad[64]=4;
     CHECK(restore(f,bad)==Result::Invalid); // CRC mismatch
     put32(bad.data()+8,crc32(bad.data()+12,bad.size()-12));

@@ -4,8 +4,8 @@
 #include <cstring>
 
 namespace mz2000 {
-// TAPE v1: paused transport state, not the external cassette data. The
-// caller must mount the matching committed image before validation/restore.
+// TAPE v1: paused transport state, not the external cassette data.
+// A mounted image must match; an empty deck may ignore a saved cassette.
 // No transport, write, truncate, sync or guest port side effects on rejection.
 class TapeState {
 public:
@@ -38,6 +38,15 @@ public:
         Position pos{};
         const auto result=prepare(t,data,size,pos);
         if (result!=Result::Ok) return result;
+        if (pos.missing) {
+            // The cassette is absent. Keep the deck stopped and empty, but
+            // restore the guest PPI output levels without replaying edges.
+            t.rewind();
+            t.lines_=data[38]; t.recArmed_=(data[39]&4)!=0;
+            t.wdata_=(data[39]&8)!=0;
+            t.recordResult_=TapeRecorder::Result::Idle; t.cacheLen_=0;
+            return Result::Ok;
+        }
         // No fallible I/O after validation. Rebuild the derived pulse state
         // from the same index; invalidate the old cached file sector.
         if (t.count_) t.loadRecord(pos.record);
@@ -53,6 +62,7 @@ private:
     struct Position {
         unsigned record,segment,index,offset;
         unsigned high=667,duration=1327;
+        bool missing=false;
     };
     static uint32_t get32(const uint8_t* p) {
         return uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);
@@ -99,19 +109,34 @@ private:
             p[41]==uint8_t(TapeRecorder::Result::Active)) return Result::Invalid;
         const auto ready=eligible(t);
         if(ready!=Result::Ok) return ready;
-        if(bool(flags&1)!=t.inserted_ || bool(flags&2)!=t.writable() ||
-            get32(p+12)!=t.imageSize_ || get32(p+20)!=t.count_) return Result::WrongMedia;
+        pos.missing=(flags&1) && !t.inserted_;
+        const unsigned count=get32(p+20);
+        if(!pos.missing && (bool(flags&1)!=t.inserted_ || bool(flags&2)!=t.writable() ||
+            get32(p+12)!=t.imageSize_ || count!=t.count_)) return Result::WrongMedia;
+        // Validate the saved metadata even without the original cassette.
+        if(count>Tape::MaxRecords || uint64_t(count)*(Tape::HeaderSize+1)>get32(p+12) ||
+            uint64_t(count)*(Tape::HeaderSize+65535u)<get32(p+12)) return Result::Invalid;
         pos.record=get32(p+24); pos.segment=p[36]; pos.index=get32(p+28); pos.offset=get32(p+32);
-        if(pos.segment>Tape::End || (t.count_ ? pos.record>=t.count_ : pos.record!=0))
+        if(pos.segment>Tape::End || (count ? pos.record>=count : pos.record!=0))
             return Result::Invalid;
         if(pos.segment==Tape::End) {
-            if(pos.index || pos.offset || (t.count_ && pos.record!=t.count_-1) ||
+            if(pos.index || pos.offset || (count && pos.record!=count-1) ||
                 (mode!=uint8_t(Tape::Mode::Stop) &&
-                 (!t.count_ || (mode!=uint8_t(Tape::Mode::Rewind) && mode!=uint8_t(Tape::Mode::SearchRewind)))))
+                 (!count || (mode!=uint8_t(Tape::Mode::Rewind) && mode!=uint8_t(Tape::Mode::SearchRewind)))))
                 return Result::Invalid;
         } else {
-            if(!t.count_ || (pos.segment==Tape::DataSegments && pos.record+1==t.count_))
+            if(!count || (pos.segment==Tape::DataSegments && pos.record+1==count))
                 return Result::Invalid;
+            if(pos.missing) {
+                // The exact body length/bit is unavailable. Check the
+                // format's maximum pulse bounds; never index an absent image.
+                Tape::Segment bounds[Tape::End];
+                Tape::buildSegments(Tape::Record{0,0,0,65535},bounds);
+                if(pos.index>=bounds[pos.segment].pulses ||
+                    pos.offset>=(pos.segment==Tape::DataSegments?Tape::GapTicks:2662u))
+                    return Result::Invalid;
+                return Result::Ok;
+            }
             Tape::Segment segments[Tape::End];
             Tape::buildSegments(t.records_[pos.record],segments);
             const auto& s=segments[pos.segment];
@@ -134,6 +159,7 @@ private:
             }
             if(pos.offset>=pos.duration) return Result::Invalid;
         }
+        if(pos.missing) return Result::Ok;
         uint32_t media;
         if(!fingerprint(t,media)) return Result::IoError;
         return media==get32(p+16)?Result::Ok:Result::WrongMedia;

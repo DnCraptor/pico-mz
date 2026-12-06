@@ -26,11 +26,13 @@ I/O; a successful save does not reset the emulated frame counter.
 
 The platform checks open media lengths with FatFs and synchronizes writable
 files before calculating identity CRCs. Save/load rejects controller write
-faults. The same unchanged images must already be mounted in the same drive
-slots with matching effective RO/RW modes; this version does not store file
-paths or automatically remount media. The snapshot does not contain disk or
-cassette image contents. Writes made since saving are never rolled back;
-changed images make the older snapshot incompatible.
+faults. A saved cassette/disk that is no longer mounted is ignored on load;
+the corresponding deck/drive remains empty. Matching mounted images restore
+their position normally. A different mounted image (including changed content
+or access mode) is still rejected: eject it or mount the matching image.
+The format does not store file paths or automatically remount media. The
+snapshot does not contain disk or cassette image contents. Writes made since
+saving are never rolled back.
 
 ## Container
 

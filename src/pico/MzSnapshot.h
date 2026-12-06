@@ -10,7 +10,7 @@
 
 namespace mz2000 {
 // Only core 0, with guest stopped. Quick and named snapshots have the same
-// format. No automatic remount: mounted media must match by content.
+// format. Missing media are ignored; mounted media must match by content.
 class MzSnapshot {
 public:
     using State=SnapshotState<MachineCoreState,TapeState,FdcState>;
@@ -47,7 +47,7 @@ public:
         case Result::Invalid: return "Invalid or missing save state";
         case Result::WrongRom: return "Save state ROM mismatch";
         case Result::WrongBackend: return "Save state CPU backend mismatch";
-        case Result::WrongMedia: return "Mount matching unchanged tape/disks in the same drives";
+        case Result::WrongMedia: return "Mounted media mismatch; eject or insert matching images";
         case Result::Busy: return "Media busy; stop recording/finish disk operation and retry";
         case Result::Unsupported: return "Unsupported media state";
         case Result::IoError: return "Save state SD I/O failed";

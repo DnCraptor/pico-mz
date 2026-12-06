@@ -6,10 +6,13 @@ bytes remain on SD. No full image buffer is needed. Read-only memory-backed
 media are supported for host tests. The obsolete writable RAM-cassette API
 is deliberately not supported.
 
-The outer snapshot manager must store the cassette path separately, mount the
-same file with the saved RO/RW permission and verify its actual length on SD
-before calling `validate`/`restore`. Files must remain immutable outside the
-emulator while mounted, and unchanged between validation and restore. The
+When a cassette is mounted, it must match the saved RO/RW permission and
+content. The outer snapshot manager verifies its actual length on SD before
+calling `validate`/`restore`. A saved cassette that is no longer mounted is
+ignored: the deck stays empty and stopped, with the guest PPI output levels
+restored. No path is stored and no automatic remount is attempted. Files must
+remain immutable outside the emulator while mounted and unchanged between
+validation and restore. The
 serializer checks the mounted committed size, record count and CRC32 of every
 byte of that prefix, not the physical length behind the reader callback.
 A newly appended record invalidates an older snapshot; loading a state never
@@ -49,7 +52,8 @@ port writes (which could start a motor or trigger recording).
 
 - `Ok`: section saved, verified or restored.
 - `Invalid`: malformed section or impossible transport position.
-- `WrongMedia`: insertion, write permission, size, record count or CRC mismatch.
+- `WrongMedia`: a mounted cassette differs in insertion, access, size, record
+  count or CRC. An absent saved cassette is not an error.
 - `Busy`: recording in progress; neither save nor restore may interrupt it.
 - `Unsupported`: legacy writable RAM cassette.
 - `IoError`: media I/O fault or failed read; remount on a latched tape fault.
@@ -64,4 +68,5 @@ Host coverage: exact RDATA/monitor intervals after restoring PLAY, gap, REW,
 APSS both directions and pending button latch; blank cassette and no media;
 RO/RW mismatch, same-length content changes, actual append larger than 80 KiB,
 malformed positions with recomputed CRC, I/O failures and active recording.
-This is not yet a user-visible Save State feature.
+Missing-cassette restoration also checks the section CRC and safe position
+bounds, without reading or recreating the absent media.
