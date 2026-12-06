@@ -54,6 +54,7 @@ static bool browserOpen = false, suppressGuest = false, restartTiming = false;
 static uint16_t oldBrowserKeys = 0;
 static bool newDiskOpen = false, deleteOpen = false;
 static mz2000::NewDiskName newDiskName;
+static mz2000::NewDiskLayout newDiskLayout=mz2000::NewDiskLayout::Blank;
 static InputReport oldNamePs2, oldNameUsb;
 static const char* newDiskStatus = "";
 static char statsLine1[78] = "Collecting timing statistics...";
@@ -249,11 +250,11 @@ struct NewDiskFile {
     bool close() { return f_close(&f)==FR_OK; }
     bool remove(const char* path) { return f_unlink(path)==FR_OK; }
 };
-CreateDisk createBlankDisk(const char* path,const char* name) {
+CreateDisk createNewDisk(const char* path,const char* name) {
     // Keep FatFs' sector buffer off the core-0 stack (the generator and
     // filename/path already use stack). Only the paused browser uses this.
     static NewDiskFile file{};
-    return mz2000::BlankD88::create(file,path,name);
+    return mz2000::BlankD88::create(file,path,name,newDiskLayout);
 }
 // FF_FS_LOCK=0 in this port, so f_unlink alone cannot protect open disks.
 // A cached tape has no open FIL, but its FAT identity is retained on insert.
@@ -460,7 +461,9 @@ void drawNewDisk() {
     char line[79]; StatsWriter w(line);
     w.text("Filename: "); w.text(newDiskName.text); w.put('_');
     messageText(slot,56,6,line);
-    messageText(slot,80,7,"D88 / 2D / 320 KiB data / mount RW");
+    messageText(slot,80,7,newDiskLayout==mz2000::NewDiskLayout::DiskBasic
+        ? "Format: MZ Disk BASIC (Tab to change)" : "Format: Blank (Tab to change)");
+    messageText(slot,88,7,"D88 / 2D / 320 KiB data / mount RW");
     messageText(slot,96,7,"A-Z, 0-9, - and _; .d88 is appended automatically");
     messageText(slot,112,7,"Existing files are never overwritten");
     browserText(slot,152,6,"",newDiskStatus);
@@ -540,6 +543,7 @@ void handleBrowser(uint16_t edges) {
     }
     else if (edges & NewDisk) {
         newDiskName.reset(); newDiskStatus=""; newDiskOpen=true;
+        newDiskLayout=mz2000::NewDiskLayout::Blank;
         oldNamePs2=ps2Report; oldNameUsb=usbReport; // do not type the opening N
         drawNewDisk(); return;
     }
@@ -605,7 +609,7 @@ void handleNewDisk(uint16_t edges, bool cancel) {
         if (!newDiskName.filename(name)) newDiskStatus="Enter a name (1-48 letters, digits, - or _)";
         else if (!browser.join(path,name)) newDiskStatus="File path too long";
         else {
-            switch (createBlankDisk(path,name)) {
+            switch (createNewDisk(path,name)) {
             case CreateDisk::Exists: newDiskStatus="File already exists; choose another name"; break;
             case CreateDisk::IoError: newDiskStatus="Cannot create/write disk on SD"; break;
             case CreateDisk::Partial: newDiskStatus="SD failure; incomplete file may remain"; break;
@@ -626,7 +630,12 @@ void handleNewDisk(uint16_t edges, bool cancel) {
         bool changed=false;
         if (!modified) {
             auto edit=[&](uint8_t key) {
-                if (!oldNamePs2.has(key) && !oldNameUsb.has(key)) changed|=newDiskName.edit(key,shift);
+                if (oldNamePs2.has(key) || oldNameUsb.has(key)) return;
+                if (key==0x2b) { // Tab: toggle layout; not part of filename
+                    newDiskLayout=newDiskLayout==mz2000::NewDiskLayout::Blank
+                        ? mz2000::NewDiskLayout::DiskBasic : mz2000::NewDiskLayout::Blank;
+                    changed=true;
+                } else changed|=newDiskName.edit(key,shift);
             };
             for(auto k:ps2Report.keys) edit(k);
             for(auto k:usbReport.keys) if(!ps2Report.has(k)) edit(k);

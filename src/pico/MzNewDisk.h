@@ -43,16 +43,42 @@ struct NewDiskName {
 
 // Stream a standard 40-cylinder, two-sided MFM disk. D88 stores physical
 // data, so 0x1a becomes the conventional erased 0xe5 on the inverted MZ bus.
-// No guest filesystem is created and no whole-disk/track buffer is allocated.
+// Optionally initialize a nonbootable MZ Disk BASIC data disk. No whole-disk
+// or track buffer is allocated.
 enum class CreateDisk { Ok, Exists, IoError, Partial };
 enum class OpenNewDisk { Ok, Exists, IoError };
+enum class NewDiskLayout { Blank, DiskBasic };
 
 struct BlankD88 {
     static constexpr unsigned Tracks=D88::RawTracks, Sectors=D88::RawSectors;
     static constexpr unsigned SectorBytes=D88::RawSectorBytes, RecordBytes=16+SectorBytes;
     static constexpr unsigned Size=D88::HeaderSize+Tracks*Sectors*RecordBytes;
     static constexpr uint8_t Fill=0x1a;
-    template<class Sink> static bool generate(const char* name, Sink sink) {
+    // MZ Disk BASIC 2D uses logical sides 1,0 within each cylinder, 48
+    // reserved sectors, a 256-byte allocation map and 64 directory slots.
+    // See https://daimonsoft.info/argo/mz2000disk.html and the physical
+    // side mapping in L3DiskEx data/basic_types.xml (MZ-2D).
+    // All fields below are guest bytes until inverted for the D88 payload.
+    static void basicSector(uint8_t* data,unsigned logical) {
+        constexpr unsigned Reserved=48, Total=Tracks*Sectors;
+        constexpr uint8_t Volume=1;
+        std::memset(data,0xbf,SectorBytes); // nonbootable / unused sectors
+        if (logical==15) {
+            std::memset(data,0,SectorBytes);
+            data[0]=Volume; data[1]=Reserved; // start of file data
+            data[2]=uint8_t(Reserved); data[3]=uint8_t(Reserved>>8);
+            data[4]=uint8_t(Total); data[5]=uint8_t(Total>>8);
+            for(unsigned i=0;i<Reserved;++i) data[6+i/8]|=uint8_t(1u<<(i%8));
+            // 255: cluster size multiplier minus one = 0 (256 bytes).
+        } else if (logical>=16 && logical<24) {
+            std::memset(data,0,SectorBytes);
+            for(unsigned i=0;i<SectorBytes;i+=32) std::memset(data+i+1,0x0d,17);
+            if (logical==16) { data[0]=0x80; data[1]=Volume; }
+        }
+        for(unsigned i=0;i<SectorBytes;++i) data[i]^=0xff;
+    }
+    template<class Sink> static bool generate(const char* name, Sink sink,
+                                              NewDiskLayout layout=NewDiskLayout::Blank) {
         uint8_t bytes[D88::HeaderSize]{};
         static_assert(RecordBytes<=sizeof bytes);
         for(unsigned i=0;i<16 && name[i] && name[i]!='.';++i) bytes[i]=uint8_t(name[i]);
@@ -69,6 +95,7 @@ struct BlankD88 {
             bytes[0]=uint8_t(t/2); bytes[1]=uint8_t(t&1);
             for(unsigned r=1;r<=Sectors;++r) {
                 bytes[2]=uint8_t(r);
+                if (layout==NewDiskLayout::DiskBasic) basicSector(bytes+16,(t^1u)*Sectors+r-1);
                 if (!sink(bytes,RecordBytes)) return false;
             }
         }
@@ -76,11 +103,12 @@ struct BlankD88 {
     }
     // The platform adapter must open exclusively and report short writes as
     // failures. Never remove a pre-existing file or an open file on error.
-    template<class File> static CreateDisk create(File& file,const char* path,const char* name) {
+    template<class File> static CreateDisk create(File& file,const char* path,const char* name,
+                                                  NewDiskLayout layout=NewDiskLayout::Blank) {
         const auto opened=file.openNew(path);
         if (opened==OpenNewDisk::Exists) return CreateDisk::Exists;
         if (opened!=OpenNewDisk::Ok) return CreateDisk::IoError;
-        const bool written=generate(name,[&](const uint8_t* p,unsigned n){return file.write(p,n);});
+        const bool written=generate(name,[&](const uint8_t* p,unsigned n){return file.write(p,n);},layout);
         const bool synced=written && file.sync();
         const bool closed=file.close();
         if (synced && closed) return CreateDisk::Ok;

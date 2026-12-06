@@ -55,8 +55,64 @@ static void testCreate() {
     TestFile removeFailure; removeFailure.failWrite=1; removeFailure.removeOK=false;
     CHECK(create(removeFailure)==CreateDisk::Partial&&removeFailure.removes==1&&!removeFailure.bytes.empty());
 }
+// Read the formatted image using actual guest FDC ports. Verify every byte,
+// including the reversed sides, allocation counters, all 64 entries and fill.
+static void testDiskBasic() {
+    TestFile file;
+    CHECK(BlankD88::create(file,"0:/mz/basic.d88","basic.d88",NewDiskLayout::DiskBasic)==CreateDisk::Ok);
+    CHECK(file.bytes.size()==348848 && file.writes==1281);
+    Image disk{file.bytes};
+    Fdc f;
+    CHECK(f.mount(Image::read,&disk,disk.bytes.size(),3,D88::Format::D88,Image::write)==D88::Mount::Ok);
+    CHECK(f.writable(3));
+    f.out(0xdc,0x87);
+    auto out=[&](unsigned port,uint8_t value){f.out(port,uint8_t(~value));};
+    auto in=[&](unsigned port){return uint8_t(~f.in(port));};
+    unsigned freeCount=0,usedCount=0,emptyEntries=0;
+    for(unsigned c=0;c<40;++c) {
+        out(0xdb,c);out(0xd8,0x10);
+        for(unsigned h=0;h<2;++h) {
+            f.out(0xdd,h);
+            for(unsigned r=1;r<=16;++r) {
+                out(0xda,r);out(0xd8,0x80);f.advance(Fdc::FirstDrqTicks);
+                CHECK((in(0xd8)&3)==3);
+                uint8_t sector[256];
+                for(auto& v:sector) v=f.in(0xdb);
+                CHECK(in(0xd8)==0);
+                if(c==0&&h==1&&r==16) {
+                    CHECK(sector[0]==1&&sector[1]==48);
+                    CHECK(sector[2]==48&&sector[3]==0);
+                    CHECK(sector[4]==0&&sector[5]==5&&sector[255]==0);
+                    for(unsigned i=0;i<1992;++i) {
+                        bool used=(sector[6+i/8]&(1u<<(i%8)))!=0;
+                        CHECK(used==(i<48));
+                        if(i<1280) { if(used) ++usedCount; else ++freeCount; }
+                    }
+                } else if(c==0&&h==0&&r<=8) {
+                    for(unsigned i=0;i<8;++i) {
+                        const auto* e=sector+32*i;
+                        const bool volume=r==1&&i==0;
+                        CHECK(e[0]==(volume?0x80:0));
+                        CHECK(e[1]==(volume?1:0x0d));
+                        for(unsigned j=2;j<18;++j) CHECK(e[j]==0x0d);
+                        for(unsigned j=18;j<32;++j) CHECK(e[j]==0);
+                        if(!volume) ++emptyEntries;
+                    }
+                } else {
+                    for(auto v:sector) CHECK(v==0xbf);
+                }
+            }
+        }
+    }
+    CHECK(freeCount==1232&&usedCount==48&&emptyEntries==63);
+    // A short write in the bitmap still uses the existing cleanup path.
+    TestFile fail; fail.failWrite=32;
+    CHECK(BlankD88::create(fail,"0:/mz/basic.d88","basic.d88",NewDiskLayout::DiskBasic)==CreateDisk::IoError);
+    CHECK(fail.bytes.empty()&&fail.removes==1&&!fail.live);
+}
 int main() {
     testCreate();
+    testDiskBasic();
     NewDiskName name;
     char filename[NewDiskName::Capacity];
     CHECK(!name.filename(filename));
