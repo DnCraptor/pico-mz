@@ -30,6 +30,11 @@ int main() {
     check(!TapeBrowser::validName(""));
     check(!TapeBrowser::validName(".."));
     check(TapeBrowser::diskName("disk.D88"));
+    check(TapeBrowser::diskName("disk.2D"));
+    check(TapeBrowser::rawDiskName("disk.2d"));
+    check(!TapeBrowser::rawDiskName("disk.d88"));
+    check(!TapeBrowser::rawDiskName(".2d"));
+    check(!TapeBrowser::rawDiskName("../disk.2d"));
     check(TapeBrowser::diskName("long disk.d88"));
     check(!TapeBrowser::diskName(".d88"));
     check(!TapeBrowser::diskName("../bad.d88"));
@@ -40,17 +45,17 @@ int main() {
     check(b.count == 1 && std::string(b.entries[0].name) == "disk.D88");
     check(!b.parent());
     scan(b, 99);
-    check(b.count == 17 && b.more && b.entries[0].directory);
-    check(std::string(b.entries[16].name) == "tape 15.MZF");
+    check(b.count == 14 && b.more && b.entries[0].directory);
+    check(std::string(b.entries[13].name) == "tape 12.mzt");
     check(b.nextPage()); scan(b, 99);
-    check(b.first == 17 && b.count == 17 && b.more && b.selected == 0);
-    check(std::string(b.entries[0].name) == "tape 16.mzt");
+    check(b.first == 14 && b.count == 14 && b.more && b.selected == 0);
+    check(std::string(b.entries[0].name) == "tape 13.MZF");
     while (b.nextPage()) scan(b, 99);
-    check(b.first == 85 && b.count == 15 && !b.more);
-    check(std::string(b.entries[14].name) == "tape 98.mzt");
+    check(b.first == 98 && b.count == 2 && !b.more);
+    check(std::string(b.entries[1].name) == "tape 98.mzt");
     check(b.prevPage()); scan(b, 99);
-    check(b.first == 68 && b.count == 17);
-    b.selected = 16; scan(b, 70); check(b.count == 3 && b.selected == 2);
+    check(b.first == 84 && b.count == 14);
+    b.selected = 13; scan(b, 86); check(b.count == 3 && b.selected == 2);
     check(b.enter("Games"));
     check(std::string(b.path) == "0:/mz/Games" && b.first == 0 && b.selected == 0);
     char joined[TapeBrowser::PathCapacity];
@@ -64,10 +69,10 @@ int main() {
     check(b.parent());
     check(!b.enter(std::string(256, 'x').c_str()));
     // A full final page must not imply another page.
-    scan(b, 16); check(b.count == 17 && !b.more);
+    scan(b, 13); check(b.count == 14 && !b.more);
     // No fixed total-file limit: reach entries far past a conventional list cap.
     scan(b, 3000);
     for (unsigned i = 0; i < 150; ++i) { check(b.nextPage()); scan(b, 3000); }
-    check(b.first == 2550 && std::string(b.entries[0].name) == "tape 2549.MZF");
+    check(b.first == 2100 && std::string(b.entries[0].name) == "tape 2099.MZF");
     std::puts("tape browser: PASS");
 }

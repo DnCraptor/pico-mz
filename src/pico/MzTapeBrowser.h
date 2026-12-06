@@ -8,7 +8,7 @@ namespace mz2000 {
 // native encoding. No allocation, sorting or arbitrary limit on file count.
 class TapeBrowser {
 public:
-    static constexpr unsigned Rows = 17, NameCapacity = 256, PathCapacity = 512;
+    static constexpr unsigned Rows = 14, NameCapacity = 256, PathCapacity = 512;
     struct Entry { char name[NameCapacity]; bool directory; };
     char path[PathCapacity] = "0:/mz";
     Entry entries[Rows]{};
@@ -28,7 +28,14 @@ public:
         return lower(name[len - 3]) == 'm' && lower(name[len - 2]) == 'z' &&
             (lower(name[len - 1]) == 't' || lower(name[len - 1]) == 'f');
     }
+    static bool rawDiskName(const char* name) {
+        if (!validName(name)) return false;
+        const size_t len = std::strlen(name);
+        return len > 3 && name[len-3] == '.' && name[len-2] == '2' &&
+            (name[len-1] == 'd' || name[len-1] == 'D');
+    }
     static bool diskName(const char* name) {
+        if (rawDiskName(name)) return true;
         if (!validName(name)) return false;
         const size_t len = std::strlen(name);
         if (len <= 4 || name[len - 4] != '.') return false;

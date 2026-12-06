@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <cstdint>
+#include <cstring>
 
 namespace mz2000 {
-// Read-only D88 (one 2D disk). Cache one track; no per-sector SD reads.
+// Read-only D88 and headerless 2D. All drives share one track cache.
 // D88 offsets and CHRN fields are stored in on-disk order; the inverted
 // MZ CPU bus is handled by Fdc, not by the image reader.
 class D88 {
@@ -11,16 +12,39 @@ public:
     static constexpr unsigned TrackCount = 164, HeaderSize = 0x2b0, CacheSize = 8192;
     using Reader = bool (*)(void*, uint32_t, uint8_t*, unsigned);
     enum class Mount { Ok, Invalid, IoError };
+    enum class Format { D88, Raw2D };
+    static constexpr unsigned RawTracks=80, RawSectors=16, RawSectorBytes=256;
+    static constexpr unsigned RawTrackBytes=RawSectors*RawSectorBytes, RawSize=RawTracks*RawTrackBytes;
     struct Sector {
         const uint8_t* header;
         const uint8_t* data() const { return header + 16; }
         unsigned size() const { return le16(header + 14); }
     };
-    void eject() { reader_ = nullptr; cached_ = TrackCount; count_ = 0; }
+    struct Cache {
+        const D88* owner = nullptr;
+        unsigned track = TrackCount, count = 0;
+        uint8_t bytes[CacheSize]{};
+        void invalidate() { owner = nullptr; track = TrackCount; count = 0; }
+        void invalidate(const D88* disk) { if (owner == disk) invalidate(); }
+        Sector sector(unsigned index) const {
+            if (index >= count) return {nullptr};
+            const uint8_t* p = bytes;
+            while (index--) p += 16 + le16(p + 14);
+            return {p};
+        }
+    };
+    void eject() { reader_ = nullptr; }
     bool inserted() const { return reader_ != nullptr; }
-    Mount mount(Reader reader, void* context, uint32_t size) {
+    Mount mount(Reader reader, void* context, uint32_t size, Format format = Format::D88) {
         eject();
-        if (!reader || size < HeaderSize) return Mount::Invalid;
+        if (!reader) return Mount::Invalid;
+        raw_ = format == Format::Raw2D;
+        if (raw_) {
+            if (size != RawSize) return Mount::Invalid;
+            size_=size; context_=context; reader_=reader;
+            return Mount::Ok;
+        }
+        if (size < HeaderSize) return Mount::Invalid;
         uint8_t h[HeaderSize];
         if (!reader(context, 0, h, sizeof h)) return Mount::IoError;
         // 2D only; a concatenated image is not silently truncated.
@@ -47,33 +71,41 @@ public:
     }
     // Sector headers are validated on first use of the track. No pointer is
     // returned for a malformed track; partial reads never become cache hits.
-    bool track(unsigned index) {
-        if (!inserted() || index >= TrackCount || !offsets_[index]) return false;
-        if (index == cached_) return true;
-        cached_ = TrackCount; count_ = 0;
+    bool track(unsigned index, Cache& cache) const {
+        if (!inserted() || index >= TrackCount) return false;
+        if (raw_ ? index >= RawTracks : !offsets_[index]) return false;
+        if (cache.owner == this && cache.track == index) return true;
+        cache.invalidate();
+        if (raw_) {
+            if (!reader_(context_, index * RawTrackBytes, cache.bytes, RawTrackBytes)) return false;
+            // Expand in place, backwards, to the common D88 sector layout.
+            // Raw 2D stores physical side 0 then side 1, sectors 1..16.
+            for (unsigned i=RawSectors; i--;) {
+                auto* h=cache.bytes + i*(16+RawSectorBytes);
+                std::memmove(h+16, cache.bytes+i*RawSectorBytes, RawSectorBytes);
+                std::memset(h, 0, 16);
+                h[0]=uint8_t(index/2); h[1]=uint8_t(index&1); h[2]=uint8_t(i+1); h[3]=1;
+                h[4]=RawSectors; h[14]=0; h[15]=1;
+            }
+            cache.count=RawSectors; cache.track=index; cache.owner=this;
+            return true;
+        }
         const uint32_t start = offsets_[index];
         uint32_t end = size_;
         for (auto o : offsets_) if (o > start && o < end) end = o;
         const unsigned span = end - start;
-        if (span > CacheSize || !reader_(context_, start, cache_, span)) return false;
-        const unsigned n = le16(cache_ + 4);
+        if (span > CacheSize || !reader_(context_, start, cache.bytes, span)) return false;
+        const unsigned n = le16(cache.bytes + 4);
         if (!n || n > span / 16) return false;
         unsigned p = 0;
         for (unsigned i = 0; i < n; ++i) {
-            if (p > span - 16 || le16(cache_ + p + 4) != n) return false;
-            const unsigned len = le16(cache_ + p + 14);
+            if (p > span - 16 || le16(cache.bytes + p + 4) != n) return false;
+            const unsigned len = le16(cache.bytes + p + 14);
             if (len > span - p - 16) return false;
             p += 16 + len;
         }
-        count_ = n; cached_ = index;
+        cache.count = n; cache.track = index; cache.owner = this;
         return true;
-    }
-    unsigned count() const { return count_; }
-    Sector sector(unsigned index) const {
-        if (index >= count_) return {nullptr};
-        const uint8_t* p = cache_;
-        while (index--) p += 16 + le16(p + 14);
-        return {p};
     }
 private:
     static unsigned le16(const uint8_t* p) { return p[0] | (unsigned(p[1]) << 8); }
@@ -81,8 +113,7 @@ private:
     Reader reader_ = nullptr;
     void* context_ = nullptr;
     uint32_t size_ = 0, offsets_[TrackCount]{};
-    unsigned cached_ = TrackCount, count_ = 0;
-    uint8_t cache_[CacheSize]{};
+    bool raw_ = false;
 };
 
 // MB8877, sector-level first implementation. Register bus D8..DB inverted;
@@ -95,11 +126,24 @@ public:
         Rnf=16, Head=32, Deleted=32, Protect=64, NotReady=128 };
     static constexpr unsigned FirstDrqTicks = 400, Revolution = 800000, IndexTicks = 16000;
     static constexpr unsigned SectorSearchTicks = 5 * Revolution;
-    D88::Mount mount(D88::Reader reader, void* context, uint32_t size) {
-        reset(); return disk_.mount(reader, context, size);
+    static constexpr unsigned DriveCount = 4;
+    D88::Mount mount(D88::Reader reader, void* context, uint32_t size, unsigned drive = 0,
+                     D88::Format format = D88::Format::D88) {
+        if (drive >= DriveCount) return D88::Mount::Invalid;
+        if (!inserted()) reset();
+        mediaChanged(drive);
+        const auto result = disks_[drive].mount(reader, context, size, format);
+        if (result == D88::Mount::Ok) mounted_ |= uint8_t(1u << drive);
+        return result;
     }
-    void eject() { reset(); disk_.eject(); }
-    bool inserted() const { return disk_.inserted(); }
+    void eject(unsigned drive = 0) {
+        if (drive >= DriveCount) return;
+        mediaChanged(drive);
+        disks_[drive].eject();
+        if (!inserted()) reset();
+    }
+    bool inserted() const { return mounted_ != 0; }
+    bool inserted(unsigned drive) const { return drive < DriveCount && (mounted_ & (1u << drive)); }
     void reset() {
         drive_=side_=track_=data_=command_=status_=addressIndex_=0;
         sector_=1; direction_=1; type1_=true; motor_=singleDensity_=false;
@@ -114,7 +158,7 @@ public:
                 clearTransfer();
             } else searchTicks_ -= ticks;
         }
-        if (motor_ && inserted()) {
+        if (motor_ && ready()) {
             if (ticks >= Revolution) ticks %= Revolution;
             rotation_ += ticks;
             if (rotation_ >= Revolution) rotation_ -= Revolution;
@@ -143,10 +187,10 @@ public:
         case 0xdb: if (!(status_ & Busy)) data_=v; break;
         case 0xdc:
             // Same approximation as MAME: DC bit 2 not decoded.
-            if (drive_ != (value & 3)) abortTransfer();
+            if (drive_ != (value & 3)) { abortTransfer(); addressIndex_=0; }
             drive_=value & 3; motor_=(value & 0x80)!=0; break;
         case 0xdd:
-            if (side_ != (value & 1)) abortTransfer();
+            if (side_ != (value & 1)) { abortTransfer(); addressIndex_=0; }
             side_=value & 1; break;
         case 0xde:
             if (singleDensity_ != bool(value & 1)) abortTransfer();
@@ -154,8 +198,10 @@ public:
         }
     }
 private:
-    D88 disk_;
-    uint8_t cylinder_[4]{}, drive_=0, side_=0, track_=0, sector_=1, data_=0;
+    D88 disks_[DriveCount];
+    D88::Cache cache_;
+    uint8_t mounted_=0;
+    uint8_t cylinder_[DriveCount]{}, drive_=0, side_=0, track_=0, sector_=1, data_=0;
     uint8_t command_=0, status_=0, finalStatus_=0, address_[6]{};
     unsigned addressIndex_=0, rotation_=0, delay_=0, pos_=0, length_=0;
     unsigned searchTicks_=0;
@@ -163,15 +209,23 @@ private:
     int direction_=1;
     bool type1_=true, motor_=false, singleDensity_=false, multi_=false;
     const uint8_t* transfer_=nullptr;
-    bool ready() const { return drive_ == 0 && inserted(); }
-    bool loadTrack() { return ready() && disk_.track(unsigned(cylinder_[drive_])*2 + side_); }
+    bool ready() const { return inserted(drive_); }
+    bool loadTrack() { return ready() && disks_[drive_].track(unsigned(cylinder_[drive_])*2 + side_, cache_); }
+    void mediaChanged(unsigned drive) {
+        // Invalidate before closing/replacing the backing file. A different
+        // drive may be mid-transfer and its cache must remain untouched.
+        if (drive == drive_) { clearTransfer(); status_=0; type1_=true; addressIndex_=0; }
+        cache_.invalidate(&disks_[drive]);
+        mounted_ &= uint8_t(~(1u << drive));
+    }
     void clearTransfer() {
         transfer_=nullptr; pos_=length_=delay_=searchTicks_=0;
         multi_=false; finalStatus_=searchStatus_=0;
     }
     void abortTransfer() { if (status_ & Busy) { clearTransfer(); status_=Rnf; } }
     uint8_t status() const {
-        uint8_t s=status_;
+        // NOT READY is a live drive signal, not a sticky command error.
+        uint8_t s=status_ & uint8_t(~NotReady);
         if (type1_) {
             if (ready()) s |= Protect;
             if (!cylinder_[drive_]) s |= Track0;
@@ -183,8 +237,8 @@ private:
     bool density(const uint8_t* h) const { return bool(h[6] & 0x40) == singleDensity_; }
     bool verify() {
         if (!loadTrack()) return false;
-        for (unsigned i=0; i<disk_.count(); ++i) {
-            const auto h=disk_.sector(i).header;
+        for (unsigned i=0; i<cache_.count; ++i) {
+            const auto h=cache_.sector(i).header;
             if (h[0]==track_ && density(h) && h[8]!=0xa0 && h[8]!=0xe0 && h[8]!=0xf0) return true;
         }
         return false;
@@ -229,8 +283,8 @@ private:
     void loadSector() {
         transfer_=nullptr; delay_=0; status_=Rnf;
         if (!loadTrack()) return;
-        for (unsigned i=0; i<disk_.count(); ++i) {
-            const auto s=disk_.sector(i); const auto h=s.header;
+        for (unsigned i=0; i<cache_.count; ++i) {
+            const auto s=cache_.sector(i); const auto h=s.header;
             if (h[0]!=track_ || h[2]!=sector_ || !density(h) ||
                 ((command_ & 2) && h[1]!=((command_>>3)&1))) continue;
             if (h[8]==0xa0) { status_=Rnf|Crc; continue; }
@@ -247,10 +301,10 @@ private:
     void readAddress() {
         status_=Rnf;
         if (!loadTrack()) return;
-        const unsigned n=disk_.count();
+        const unsigned n=cache_.count;
         for (unsigned i=0;i<n;++i) {
             const unsigned j=addressIndex_%n; addressIndex_=j+1;
-            const auto h=disk_.sector(j).header;
+            const auto h=cache_.sector(j).header;
             if (!density(h) || h[8]==0xe0) continue;
             uint16_t crc=0xffff;
             if (!singleDensity_) for (unsigned k=0;k<3;++k) crc=crcByte(crc,0xa1);

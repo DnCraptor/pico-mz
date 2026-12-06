@@ -42,9 +42,11 @@ static bool showStats = false, oldStatsKey = false;
 static bool oldTapeMonitorKey = false;
 static mz2000::TapeBrowser browser;
 static char mountedTape[mz2000::TapeBrowser::PathCapacity]{};
-static char mountedDisk[mz2000::TapeBrowser::PathCapacity]{};
-static FIL diskFile;
-static bool diskFileOpen = false;
+static constexpr unsigned DriveCount = mz2000::Fdc::DriveCount;
+static char mountedDisk[DriveCount][mz2000::TapeBrowser::PathCapacity]{};
+static FIL diskFile[DriveCount];
+static bool diskFileOpen[DriveCount]{};
+static unsigned selectedDrive = 0;
 static const char* browserStatus = "";
 static bool browserOpen = false, suppressGuest = false, restartTiming = false;
 static uint16_t oldBrowserKeys = 0;
@@ -164,32 +166,32 @@ TapeLoad loadTape(const char* path) {
     std::strcpy(mountedTape, path); // all callers use bounded paths or literals
     return TapeLoad::Ok;
 }
-// D88 reads are on core 0 only, on track-cache misses. No FatFs access
+// Disk image reads are on core 0 only, on track-cache misses. No FatFs access
 // from the HDMI core, DMA handlers or the emulated T-state clock.
 bool diskReadAt(void* context, uint32_t offset, uint8_t* dst, unsigned size) {
     auto* f = static_cast<FIL*>(context);
     UINT n = 0;
     return f_lseek(f, offset) == FR_OK && f_read(f, dst, size, &n) == FR_OK && n == size;
 }
-void ejectDisk() {
-    machine.fdc().eject();
-    if (diskFileOpen) { f_close(&diskFile); diskFileOpen = false; }
-    mountedDisk[0] = '\0';
+void ejectDisk(unsigned drive) {
+    machine.fdc().eject(drive);
+    if (diskFileOpen[drive]) { f_close(&diskFile[drive]); diskFileOpen[drive] = false; }
+    mountedDisk[drive][0] = '\0';
 }
-TapeLoad loadDisk(const char* path) {
-    ejectDisk();
-    const FRESULT r = f_open(&diskFile, path, FA_READ);
+TapeLoad loadDisk(const char* path, unsigned drive, mz2000::D88::Format format) {
+    ejectDisk(drive);
+    const FRESULT r = f_open(&diskFile[drive], path, FA_READ);
     if (r == FR_NO_FILE || r == FR_NO_PATH) return TapeLoad::Missing;
     if (r != FR_OK) return TapeLoad::IoError;
-    diskFileOpen = true;
-    const uint64_t size = f_size(&diskFile);
-    if (size > UINT32_MAX) { ejectDisk(); return TapeLoad::Invalid; }
-    const auto result = machine.fdc().mount(diskReadAt, &diskFile, uint32_t(size));
+    diskFileOpen[drive] = true;
+    const uint64_t size = f_size(&diskFile[drive]);
+    if (size > UINT32_MAX) { ejectDisk(drive); return TapeLoad::Invalid; }
+    const auto result = machine.fdc().mount(diskReadAt, &diskFile[drive], uint32_t(size), drive, format);
     if (result != mz2000::D88::Mount::Ok) {
-        ejectDisk();
+        ejectDisk(drive);
         return result == mz2000::D88::Mount::Invalid ? TapeLoad::Invalid : TapeLoad::IoError;
     }
-    std::strcpy(mountedDisk, path);
+    std::strcpy(mountedDisk[drive], path);
     return TapeLoad::Ok;
 }
 void openBrowser(const char* status = "");
@@ -207,14 +209,13 @@ bool boot() {
         return false;
     }
     ejectTape();
-    TapeLoad result = loadTape("0:/mz/boot.mzt");
-    if (result == TapeLoad::Missing) result = loadTape("0:/mz/boot.mzf");
+    for (unsigned drive=0; drive<DriveCount; ++drive) ejectDisk(drive);
+    selectedDrive = 0;
     machine.setRoms(ipl, font);
     machine.powerOn();
     cpu.reset();
     restartTiming = true;
-    if (result == TapeLoad::Invalid || result == TapeLoad::IoError)
-        openBrowser("Default tape invalid/unreadable; choose another or Esc");
+    openBrowser("Choose a program or Esc/F10 for original IPL");
     return true;
 }
 void render() {
@@ -238,7 +239,7 @@ void render() {
     queue_add_blocking(&readyFrames, &slot);
 }
 // FatFs is used only on core 0, including directory scans. A page needs
-// about 4.4 KiB, independent of the number of files on the card.
+// about 3.6 KiB, independent of the number of files on the card.
 bool readBrowserPage() {
     DIR dir;
     FILINFO info;
@@ -297,18 +298,24 @@ void drawBrowser() {
     w.text("  Ctrl+F8 tape audio: ");
     w.text(machine.tapeMonitor() ? "ON" : "OFF");
     messageText(slot, 0, 7, page);
-    browserText(slot, 24, 6, "Disk 1: ", mountedDisk[0] ? mountedDisk + 2 : "(empty)");
+    for (unsigned drive=0; drive<DriveCount; ++drive) {
+        char prefix[] = "  Disk 1: ";
+        prefix[0] = drive == selectedDrive ? '>' : ' ';
+        prefix[7] = char('1' + drive);
+        browserText(slot, 24 + drive * 8, drive == selectedDrive ? 6 : 7, prefix,
+                    mountedDisk[drive][0] ? mountedDisk[drive] + 2 : "(empty)");
+    }
     for (unsigned i = 0; i < browser.count; ++i) {
         const auto& e = browser.entries[i];
         const bool selected = i == browser.selected;
-        browserText(slot, 32 + i * 8, selected ? 6 : e.directory ? 5 : 7,
+        browserText(slot, 56 + i * 8, selected ? 6 : e.directory ? 5 : 7,
             selected ? (e.directory ? "> [D] " : ">     ") : (e.directory ? "  [D] " : "      "), e.name);
     }
-    if (!browser.count) messageText(slot, 32, 7, "(no matching entries)");
+    if (!browser.count) messageText(slot, 56, 7, "(no matching entries)");
     browserText(slot, 168, 6, "", browserStatus);
     messageText(slot, 176, 7, "Up/Down PgUp/PgDn  Backspace: parent  R: refresh");
     messageText(slot, 184, 7, "Enter: boot/open dir  Shift+Enter: insert only");
-    messageText(slot, 192, 7, "E: eject tape  D: eject disk  Esc/F10: return");
+    messageText(slot, 192, 7, "1-4: drive  D: eject disk  E: eject tape  F11: reset  Esc/F10: return");
     queue_add_blocking(&readyFrames, &slot);
 }
 void openBrowser(const char* status) {
@@ -334,24 +341,31 @@ bool anyGuestKey() {
     return false;
 }
 enum BrowserKey : uint16_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
-    Enter=32, Escape=64, Eject=128, Refresh=256, EjectDisk=512 };
+    Enter=32, Escape=64, Eject=128, Refresh=256, EjectDisk=512,
+    Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192 };
 uint16_t browserKeys() {
     return (held(0x52) ? Up : 0) | (held(0x51) ? Down : 0) |
         (held(0x4b) ? PgUp : 0) | (held(0x4e) ? PgDown : 0) |
         (held(0x2a) || held(0x50) ? Parent : 0) |
         (held(0x28) || held(0x58) ? Enter : 0) | (held(0x29) ? Escape : 0) |
         (held(0x08) ? Eject : 0) | (held(0x15) ? Refresh : 0) |
-        (held(0x07) ? EjectDisk : 0);
+        (held(0x07) ? EjectDisk : 0) |
+        (held(0x1e) ? Drive1 : 0) | (held(0x1f) ? Drive2 : 0) |
+        (held(0x20) ? Drive3 : 0) | (held(0x21) ? Drive4 : 0);
 }
 void handleBrowser(uint16_t edges) {
     if (!edges) return;
     if (edges & Escape) { closeBrowser(false); return; }
     browserStatus = "";
     bool scan = false;
-    if (edges & Parent) scan = browser.parent();
+    if (edges & (Drive1 | Drive2 | Drive3 | Drive4)) {
+        for (unsigned drive=0; drive<DriveCount; ++drive)
+            if (edges & (Drive1 << drive)) { selectedDrive=drive; break; }
+    }
+    else if (edges & Parent) scan = browser.parent();
     else if (edges & Refresh) scan = true;
-    else if (edges & Eject) { ejectTape(); closeBrowser(false); return; }
-    else if (edges & EjectDisk) { ejectDisk(); closeBrowser(false); return; }
+    else if (edges & Eject) { ejectTape(); }
+    else if (edges & EjectDisk) { ejectDisk(selectedDrive); }
     else if (edges & PgUp) scan = browser.prevPage();
     else if (edges & PgDown) scan = browser.nextPage();
     else if (edges & Up) {
@@ -371,14 +385,15 @@ void handleBrowser(uint16_t edges) {
             else {
                 const bool disk = mz2000::TapeBrowser::diskName(e.name);
                 const bool reset = !(held(0xe1) || held(0xe5));
-                switch (disk ? loadDisk(path) : loadTape(path)) {
+                const auto format = mz2000::TapeBrowser::rawDiskName(e.name) ?
+                    mz2000::D88::Format::Raw2D : mz2000::D88::Format::D88;
+                switch (disk ? loadDisk(path, selectedDrive, format) : loadTape(path)) {
                 case TapeLoad::Ok:
-                    // A boot request selects only that medium; insert-only
-                    // preserves the other medium for disk/tape utilities.
-                    if (reset) { if (disk) ejectTape(); else ejectDisk(); }
+                    // Inserting a medium must not silently eject any other.
+                    // The original IPL chooses the boot medium and drive.
                     closeBrowser(reset); return;
                 case TapeLoad::Missing: browserStatus = "File disappeared; R to refresh"; break;
-                case TapeLoad::Invalid: browserStatus = disk ? "Invalid D88 (2D, one disk, track <= 8 KiB)" : "Invalid MZT/MZF or larger than 80 KiB"; break;
+                case TapeLoad::Invalid: browserStatus = disk ? "Invalid D88/2D (read-only 2D disk image)" : "Invalid MZT/MZF or larger than 80 KiB"; break;
                 case TapeLoad::IoError: browserStatus = "SD read failed; inspect mounted media above"; break;
                 }
             }
@@ -415,6 +430,7 @@ void inputTick() {
     }
     if (browserOpen) {
         if (reloadEdge) closeBrowser(false);
+        else if (resetEdge) closeBrowser(true);
         else handleBrowser(edges);
         return;
     }
