@@ -31,6 +31,15 @@ set(PICO_BOARD "murmulator" CACHE STRING "Board type")
 option(VGA_DRV "VGA 640x480@60 through the resistor DAC" OFF)
 option(SOFTTV "Software composite video through the VGA DAC" OFF)
 option(TV_NTSC "NTSC instead of PAL for SOFTTV" OFF)
+# HDMI со звуком на блоке HSTX. Он выведен только на GP12-GP19, где HDMI есть у
+# Murmulator 2.0 и Olimex PICO-PC.
+option(HDMI_HSTX "HDMI with audio by the HSTX block of RP2350" OFF)
+IF(HDMI_HSTX AND (VGA_DRV OR SOFTTV))
+    message(FATAL_ERROR "HDMI_HSTX excludes VGA_DRV and SOFTTV")
+ENDIF()
+IF(HDMI_HSTX AND NOT PICO_BOARD MATCHES "^(murmulator2|olimex-pico-pc)$")
+    message(FATAL_ERROR "${PICO_BOARD}: HDMI is not on the HSTX pins GPIO12-19")
+ENDIF()
 IF(VGA_DRV AND SOFTTV)
     message(FATAL_ERROR "VGA_DRV and SOFTTV are mutually exclusive")
 ENDIF()
@@ -40,7 +49,7 @@ ENDIF()
 IF((VGA_DRV OR SOFTTV) AND NOT PICO_BOARD MATCHES "^murmulator2?$")
     message(FATAL_ERROR "${PICO_BOARD}: only HDMI output is available")
 ENDIF()
-IF(VGA_DRV OR SOFTTV)
+IF(VGA_DRV OR SOFTTV OR HDMI_HSTX)
     set(HDMI_DVI OFF)
 ELSE()
     set(HDMI_DVI ON)
@@ -59,7 +68,7 @@ set(CPU_MHZ 400)
 #set(CPU_MHZ 500)
 #set(CPU_MHZ 520)
 
-set (PORT_VERSION "0.1.8")
+set (PORT_VERSION "0.1.9")
 
 # MZ-2000: 640x480@60 is the default; 800x600 is retained for A/B tests.
 option(MZ_HDMI_640 "Use 640x480 HDMI instead of 800x600" ON)
@@ -73,9 +82,9 @@ IF(HDMI_DVI)
     ENDIF()
     message(STATUS ">>> HDMI_DVI: CPU_MHZ=${CPU_MHZ}")
 ENDIF()
-# VGA: делитель PIO ровно 10. Композит: частоты, при которых делитель даёт
+# VGA: делитель PIO ровно 10; HSTX: 252 / 2 = 126 МГц. Композит: частоты, при которых делитель даёт
 # четыре отсчёта на период поднесущей точнее 2 ppm (NTSC — ровно 22).
-IF(VGA_DRV)
+IF(VGA_DRV OR HDMI_HSTX)
     SET(CPU_MHZ 252)
 ELSEIF(SOFTTV AND TV_NTSC)
     SET(CPU_MHZ 315)
@@ -124,6 +133,7 @@ add_subdirectory(drivers/nespad)
 add_subdirectory(drivers/fatfs)
 add_subdirectory(drivers/sdcard)
 add_subdirectory(drivers/vga-nextgen)
+add_subdirectory(drivers/hdmi-hstx)
 add_subdirectory(drivers/st7789)
 add_subdirectory(drivers/hdmi)
 add_subdirectory(drivers/tv)
@@ -142,7 +152,7 @@ add_subdirectory(drivers/psram)
 # The retained Korvet Main.cpp still depends on the absent Emu80 PAL and is
 # not part of this target.
 if(NOT PICO_PLATFORM MATCHES "^rp2350" OR RGB_TV OR TFT OR HDMI OR NOT KBDUSB)
-    message(FATAL_ERROR "RP2350, KBDUSB and HDMI_DVI, VGA_DRV or SOFTTV are required")
+    message(FATAL_ERROR "RP2350, KBDUSB and HDMI_DVI, HDMI_HSTX, VGA_DRV or SOFTTV are required")
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/MzZ80.cmake")
@@ -371,6 +381,20 @@ ELSEIF(HDMI_DVI)
         SET(BUILD_NAME "${BUILD_NAME}-HDMI-AUDIO")
     ENDIF()
     SET(BUILD_NAME "${BUILD_NAME}-${PORT_VERSION}")
+ELSEIF(HDMI_HSTX)
+    # Выводы каналов 0, 1, 2 от GP12, по цифре на канал начиная с младшей.
+    IF(${PICO_BOARD} MATCHES "olimex-pico-pc")
+        SET(HSTX_LANE_PINS 0x462u)
+    ELSE()
+        SET(HSTX_LANE_PINS 0x642u)
+    ENDIF()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
+        HDMI_HSTX
+        HSTX_LANE_PINS=${HSTX_LANE_PINS}
+        MZ_HDMI_AUDIO=1
+    )
+    target_link_libraries(${PROJECT_NAME} PRIVATE hdmi-hstx)
+    SET(BUILD_NAME "${BUILD_NAME}-HDMI-HSTX${MZ_AUDIO_SUFFIX}-${PORT_VERSION}")
 ELSEIF(SOFTTV)
     target_compile_definitions(${PROJECT_NAME} PRIVATE SOFTTV)
     target_link_libraries(${PROJECT_NAME} PRIVATE tv-software)

@@ -115,6 +115,8 @@ void __not_in_flash_func(videoCore)() {
     vga_core_loop();
 #elif defined(SOFTTV)
     tv_core_loop();
+#elif defined(HDMI_HSTX)
+    hdmi_hstx_core_loop();
 #else
     hdmi_dvi_core_loop();
 #endif

@@ -1,7 +1,7 @@
 # Sharp MZ-2000 для Murmulator — pico-mz
 
 Эмулятор Sharp MZ-2000 для плат Murmulator на RP2350 (Raspberry Pi Pico 2).
-Проект находится в разработке. Текущая версия прошивки — 0.1.8
+Проект находится в разработке. Текущая версия прошивки — 0.1.9
 (история — в [CHANGELOG.md](CHANGELOG.md)).
 Исходный платформенный скелет и часть драйверов унаследованы от порта Emu80
 для Корвета; исполняемое ядро MZ-2000 разработано отдельно.
@@ -21,7 +21,7 @@
 | FDC | MB8877, 4 дисковода, D88, RAW 2D (`.2d`), Standard/Extended DSK с опциональной записью |
 | CMT | Потоковое чтение и запись MZT/MZF на SD, генерация импульсов, загрузка оригинальным IPL, именованная пустая кассета через F10/B |
 | i8253 | Три каскадных счётчика, режимы 0–5, двоичный/BCD, latch |
-| Звук | Однобитный бипер, монитор кассеты, PCM 48 кГц; аналоговый выход PWM или I2S-ЦАП (TDA1387), в сборках `-HDMI-AUDIO` одновременно и HDMI Audio |
+| Звук | Однобитный бипер, монитор кассеты, PCM 48 кГц; аналоговый выход PWM или I2S-ЦАП (TDA1387), в сборках `HDMI-HSTX` и `-HDMI-AUDIO` одновременно и HDMI Audio |
 | Снимки состояния | 8 быстрых слотов и файлы `.mzs` на SD |
 | PSRAM | Не требуется |
 
@@ -39,47 +39,51 @@ BASIC и играми ещё проверяется.
 
 ## Плата и прошивка
 
-Активная конфигурация — RP2350 + KBDUSB и один из видеовыходов: HDMI-DVI,
+Активная конфигурация — RP2350 + KBDUSB и один из видеовыходов: HDMI,
 VGA или композит. Видеовыход выбирается файлом прошивки. Основная проверенная
 плата — Murmulator 2 с RP2350 (m2p2). Пиновые конфигурации других плат
 унаследованы от платформенного скелета, но отдельно не подтверждены UAT.
 
 Имя файла: `<префикс>-mz-<МГц>-<видео>[-PWM|-I2S][-HDMI-AUDIO]-<версия>.uf2`,
-каталог `bin/Release/`; видео — `HDMI-DVI`, `VGA`, `TV-SOFT-PAL` или
-`TV-SOFT-NTSC`. `-PWM` и `-I2S` есть только у плат с жёстко заданным
+каталог `bin/Release/`; видео — `HDMI-DVI`, `HDMI-HSTX`, `VGA`,
+`TV-SOFT-PAL` или `TV-SOFT-NTSC`. `-PWM` и `-I2S` есть только у плат с жёстко заданным
 аналоговым выходом; на остальных прошивка выбирает его сама при старте.
-`-HDMI-AUDIO` — звук ещё и по HDMI, см. «HDMI и USB-захват».
+`HDMI-HSTX` и `-HDMI-AUDIO` — звук ещё и по HDMI, см. «HDMI и USB-захват».
 
-| Файл версии 0.1.8 | Плата | Чип | Видео | Аналоговый звук |
+| Файл версии 0.1.9 | Плата | Чип | Видео | Аналоговый звук |
 | --- | --- | --- | --- | --- |
-| `m1p2-mz-252-HDMI-DVI-0.1.8.uf2` | Murmulator 1.x | RP2350 | HDMI | PWM/I2S, автоопределение |
-| `m1p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.8.uf2` | Murmulator 1.x | RP2350 | HDMI со звуком | PWM/I2S, автоопределение |
-| `m1p2-mz-252-VGA-0.1.8.uf2` | Murmulator 1.x | RP2350 | VGA | PWM/I2S, автоопределение |
-| `m1p2-mz-324-TV-SOFT-PAL-0.1.8.uf2` | Murmulator 1.x | RP2350 | Композит PAL | PWM/I2S, автоопределение |
-| `m1p2-mz-315-TV-SOFT-NTSC-0.1.8.uf2` | Murmulator 1.x | RP2350 | Композит NTSC | PWM/I2S, автоопределение |
-| `m2p2-mz-252-HDMI-DVI-0.1.8.uf2` | Murmulator 2.0 | RP2350 | HDMI | PWM/I2S, автоопределение |
-| `m2p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.8.uf2` | Murmulator 2.0 | RP2350 | HDMI со звуком | PWM/I2S, автоопределение |
-| `m2p2-mz-252-VGA-0.1.8.uf2` | Murmulator 2.0 | RP2350 | VGA | PWM/I2S, автоопределение |
-| `m2p2-mz-324-TV-SOFT-PAL-0.1.8.uf2` | Murmulator 2.0 | RP2350 | Композит PAL | PWM/I2S, автоопределение |
-| `m2p2-mz-315-TV-SOFT-NTSC-0.1.8.uf2` | Murmulator 2.0 | RP2350 | Композит NTSC | PWM/I2S, автоопределение |
-| `PCp2-mz-252-HDMI-DVI-PWM-0.1.8.uf2` | Olimex RP2040-PICO-PC с Pico 2 | RP2350 | HDMI | PWM |
-| `PCp2-mz-252-HDMI-DVI-PWM-HDMI-AUDIO-0.1.8.uf2` | Olimex RP2040-PICO-PC с Pico 2 | RP2350 | HDMI со звуком | PWM |
-| `DVp2-mz-252-HDMI-DVI-I2S-0.1.8.uf2` | Pimoroni Pico DV Demo Base с Pico 2 | RP2350 | HDMI | I2S |
-| `DVp2-mz-252-HDMI-DVI-I2S-HDMI-AUDIO-0.1.8.uf2` | Pimoroni Pico DV Demo Base с Pico 2 | RP2350 | HDMI со звуком | I2S |
-| `z0p2-mz-252-HDMI-DVI-0.1.8.uf2` | Waveshare RP2350-PiZero | RP2350B | HDMI | PWM/I2S, автоопределение |
-| `z0p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.8.uf2` | Waveshare RP2350-PiZero | RP2350B | HDMI со звуком | PWM/I2S, автоопределение |
+| `m1p2-mz-252-HDMI-DVI-0.1.9.uf2` | Murmulator 1.x | RP2350 | HDMI | PWM/I2S, автоопределение |
+| `m1p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.9.uf2` | Murmulator 1.x | RP2350 | HDMI со звуком | PWM/I2S, автоопределение |
+| `m1p2-mz-252-VGA-0.1.9.uf2` | Murmulator 1.x | RP2350 | VGA | PWM/I2S, автоопределение |
+| `m1p2-mz-324-TV-SOFT-PAL-0.1.9.uf2` | Murmulator 1.x | RP2350 | Композит PAL | PWM/I2S, автоопределение |
+| `m1p2-mz-315-TV-SOFT-NTSC-0.1.9.uf2` | Murmulator 1.x | RP2350 | Композит NTSC | PWM/I2S, автоопределение |
+| `m2p2-mz-252-HDMI-DVI-0.1.9.uf2` | Murmulator 2.0 | RP2350 | HDMI | PWM/I2S, автоопределение |
+| `m2p2-mz-252-HDMI-HSTX-0.1.9.uf2` | Murmulator 2.0 | RP2350 | HDMI со звуком | PWM/I2S, автоопределение |
+| `m2p2-mz-252-VGA-0.1.9.uf2` | Murmulator 2.0 | RP2350 | VGA | PWM/I2S, автоопределение |
+| `m2p2-mz-324-TV-SOFT-PAL-0.1.9.uf2` | Murmulator 2.0 | RP2350 | Композит PAL | PWM/I2S, автоопределение |
+| `m2p2-mz-315-TV-SOFT-NTSC-0.1.9.uf2` | Murmulator 2.0 | RP2350 | Композит NTSC | PWM/I2S, автоопределение |
+| `PCp2-mz-252-HDMI-DVI-PWM-0.1.9.uf2` | Olimex RP2040-PICO-PC с Pico 2 | RP2350 | HDMI | PWM |
+| `PCp2-mz-252-HDMI-HSTX-PWM-0.1.9.uf2` | Olimex RP2040-PICO-PC с Pico 2 | RP2350 | HDMI со звуком | PWM |
+| `DVp2-mz-252-HDMI-DVI-I2S-0.1.9.uf2` | Pimoroni Pico DV Demo Base с Pico 2 | RP2350 | HDMI | I2S |
+| `DVp2-mz-252-HDMI-DVI-I2S-HDMI-AUDIO-0.1.9.uf2` | Pimoroni Pico DV Demo Base с Pico 2 | RP2350 | HDMI со звуком | I2S |
+| `z0p2-mz-252-HDMI-DVI-0.1.9.uf2` | Waveshare RP2350-PiZero | RP2350B | HDMI | PWM/I2S, автоопределение |
+| `z0p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.9.uf2` | Waveshare RP2350-PiZero | RP2350B | HDMI со звуком | PWM/I2S, автоопределение |
 
 ### HDMI и USB-захват
 
-Обычная сборка `HDMI-DVI` выдаёт чистый DVI без звука, с теми же парами TMDS,
-что Murmulator OS, pico-spec и pico-mz700: дешёвые USB-захваты держат такую
-картинку. Звук при этом идёт на аналоговый выход.
+| Сборка | Платы | Звук по HDMI | Дешёвый USB-захват |
+| --- | --- | --- | --- |
+| `HDMI-DVI` | все | нет | держит картинку (проверено на `m2p2`) |
+| `HDMI-HSTX` | `m2p2`, `PCp2` | есть | ещё не проверено |
+| `HDMI-DVI-…-HDMI-AUDIO` | `m1p2`, `DVp2`, `z0p2` | есть | теряет синхронизацию через 0,1 с (проверено на `m2p2`) |
 
-Сборка `-HDMI-AUDIO` передаёт звук по HDMI и кодирует картинку строго по
-стандарту. Она подходит для монитора или телевизора с динамиками; дешёвый
-захват показывает её около 0,1 с и теряет синхронизацию.
+`HDMI-DVI` — чистый DVI с теми же парами TMDS, что у Murmulator OS, pico-spec и
+pico-mz700; звук идёт только на аналоговый выход.
 
-Оба случая подтверждены на `m2p2` с USB-захватом.
+`HDMI-HSTX` выводит HDMI со звуком аппаратным блоком HSTX микроконтроллера
+RP2350, так же как murm386. Блок выведен только на GP12–GP19, поэтому
+годится не для всех плат. На остальных HDMI со звуком формирует PIO
+(`-HDMI-AUDIO`), эта сборка рассчитана на монитор или телевизор.
 
 ### VGA и композит
 
@@ -260,8 +264,8 @@ Ctrl+Shift+F8 переключает монитор без сброса и бе�
 
 ### Аналоговый звук: PWM и I2S
 
-Поток PCM 48 кГц идёт на аналоговый выход, а в сборках `-HDMI-AUDIO` — ещё и
-в HDMI. Вид выхода определяется один раз при старте прозвонкой выводов: подключён
+Поток PCM 48 кГц идёт на аналоговый выход, а в сборках `HDMI-HSTX` и
+`-HDMI-AUDIO` — ещё и в HDMI. Вид выхода определяется один раз при старте прозвонкой выводов: подключён
 модуль I2S-ЦАП (TDA1387) — включается I2S, иначе PWM с RC-фильтром.
 Olimex PICO-PC всегда использует PWM, Pimoroni Pico DV — всегда I2S.
 Выбранный выход показывает `Out` в диагностике Ctrl+F9.
@@ -571,12 +575,13 @@ CMake получает floooh/chips `7ef8776f637a6424ac615da64de6b968b06de791`,
 
 | Опция | По умолчанию | Назначение |
 | --- | --- | --- |
+| `HDMI_HSTX` | OFF | HDMI со звуком на блоке HSTX, 640×480@60, 252 МГц; только `murmulator2` и `olimex-pico-pc` |
 | `VGA_DRV` | OFF | VGA вместо HDMI, 252 МГц; только `murmulator` и `murmulator2` |
 | `SOFTTV` | OFF | Композит вместо HDMI, PAL, 324 МГц; только `murmulator` и `murmulator2` |
 | `TV_NTSC` | OFF | NTSC для `SOFTTV`, 315 МГц |
 | `MZ_HDMI_640` | ON | 640×480@60, системная частота 252 МГц; OFF — 800×600@60, 400 МГц |
 | `MZ_Z80_BACKEND` | JLS | Инструкционное ядро; CHIPS — потактовый референс |
-| `MZ_HDMI_AUDIO` | OFF | ON — звук PCM 48 кГц ещё и по HDMI, суффикс `-HDMI-AUDIO`; дешёвый USB-захват теряет такую картинку |
+| `MZ_HDMI_AUDIO` | OFF | ON — звук PCM 48 кГц ещё и по HDMI через PIO, суффикс `-HDMI-AUDIO`; дешёвый USB-захват теряет такую картинку |
 
 Аналоговый выход от `MZ_HDMI_AUDIO` не зависит.
 
@@ -658,6 +663,10 @@ python tests/mz2000/make_sound_tape.py boot-sound.mzt
   disparity. Thumb-2 код находится в SRAM. Совпадающие строки могут
   использовать уже закодированную копию. Четыре DMA-буфера сглаживают
   кратковременные задержки.
+- HDMI со звуком (`drivers/hdmi-hstx`): HSTX на 126 МГц и два канала DMA, TMDS
+  кодирует сам блок. Каждая строка — пакет команд с data island внутри
+  строчного синхроимпульса; прерывание раз в строку на core 1 собирает пакет
+  на строку вперёд.
 - VGA (`drivers/vga-nextgen`): PIO0 и два канала DMA. Прерывание раз в строку
   на core 1 собирает следующую строку по таблице «байт кадра → две точки».
   При 252 МГц делитель PIO ровно 10.
@@ -676,12 +685,14 @@ python tests/mz2000/make_sound_tape.py boot-sound.mzt
   останавливается в `CMakeLists.txt` проверкой `PICO_PLATFORM MATCHES "^rp2350"`.
 - [ ] RGB-телевизор, TFT и программный HDMI: та же проверка в `CMakeLists.txt`
   отклоняет `RGB_TV`, `TFT` и `HDMI`.
-- [ ] Сборки `-HDMI-AUDIO` на дешёвом USB-захвате: он бросает стандартные пары
-  TMDS (`src/pico/MzTmds.h`, `mz_tmds_init`), а с ними передаётся звук.
+- [ ] Сборки `-HDMI-AUDIO` (`m1p2`, `DVp2`, `z0p2`) на дешёвом USB-захвате: он
+  теряет синхронизацию, причина не найдена (`drivers/hdmi-dvi/hdmi-dvi.c`).
+  HSTX здесь не поможет: HDMI этих плат не на GP12–GP19.
 - [ ] Произвольная геометрия дискет, Raw Read Track, IRQ контроллера FDC.
 
 Нужна проверка на железе:
 
+- [ ] `HDMI-HSTX` на `m2p2` и `PCp2`: монитор, звук, USB-захват.
 - [ ] Полный экран 80-колоночного текста на USB-захвате (`HDMI-DVI`).
 - [ ] VGA и композит PAL/NTSC на `m1p2` и `m2p2`.
 - [ ] Звук PWM и I2S на всех платах.
@@ -700,5 +711,7 @@ python tests/mz2000/make_sound_tape.py boot-sound.mzt
 - [MAME, mz2000.cpp](https://github.com/mamedev/mame/blob/master/src/mame/sharp/mz2000.cpp): сверка карты аппаратуры.
 - [Z80_JLS (ZX-ESPectrum-Wiimote)](https://github.com/dcrespo3d/ZX-ESPectrum-Wiimote/tree/a4daa30ac6374c588ab37c53a3d9aacb68fd6824): GPL-3, исходное ядро jsanchezv, порт deesix и оптимизации dcrespo3d; исходные copyright notice сохранены в зависимости.
 - [floooh/chips](https://github.com/floooh/chips): референсный Z80, лицензия zlib/libpng.
+- [murm386](https://github.com/DnCraptor/murm386), [frank-quake2](https://github.com/rh1tech/frank-quake2)
+  и pico_hdmi: вывод HDMI со звуком на HSTX; `drivers/hdmi-hstx/LICENSE.pico_hdmi`.
 - [PicoMite / pico-mm](https://github.com/DnCraptor/pico-mm): подход к точному
   попарному TMDS-кодированию и повторному использованию строк.

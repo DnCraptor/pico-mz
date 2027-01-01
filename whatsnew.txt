@@ -8,6 +8,12 @@
 
 Номера версий и краткий список изменений — в CHANGELOG.md.
 
+Версия 0.1.9
+
++ HDMI со звуком на блоке HSTX (как в murm386) для Murmulator 2.0 и Olimex
+  PICO-PC: опция HDMI_HSTX, файлы HDMI-HSTX вместо -HDMI-AUDIO.
+! На железе HDMI-HSTX ещё не проверен.
+
 Версия 0.1.8
 
 - HDMI: срыв синхронизации на дешёвом USB-захвате. Сборка HDMI-DVI выдаёт

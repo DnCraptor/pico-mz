@@ -14,7 +14,9 @@
 #include <hardware/sync.h>
 #include <pico/time.h>
 #include "audio.h"
-#ifdef MZ_HDMI_AUDIO
+#if defined(HDMI_HSTX)
+#include "hdmi-hstx.h"
+#elif defined(MZ_HDMI_AUDIO)
 #include "hdmi-dvi.h"
 #endif
 #include "mz2000/Beeper.h"

@@ -37,6 +37,10 @@ enum graphics_mode_t {
 #include "hdmi-dvi.h"
 #endif
 
+#ifdef HDMI_HSTX
+#include "hdmi-hstx.h"
+#endif
+
 #ifdef SOFTTV
 #include "tv-software.h"
 #endif
