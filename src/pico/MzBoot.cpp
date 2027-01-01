@@ -21,6 +21,12 @@
 #include "MzAudio.h"
 #include "font8x8.h"
 
+// MzRoms.S
+extern "C" {
+extern const uint8_t mz_builtin_ipl[mz2000::Machine::RomSize];
+extern const uint8_t mz_builtin_cgrom[mz2000::Machine::RomSize];
+}
+
 namespace {
 using mz2000::Machine;
 using mz2000::InputReport;
@@ -144,9 +150,15 @@ void message(const char* line1, const char* line2) {
     messageText(slot, 40, 4, line2);
     queue_add_blocking(&readyFrames, &slot);
 }
-bool readRom(const char* path, uint8_t* dst) {
+// A ROM file on the card replaces the built-in one; a bad file is an error.
+bool readRom(const char* path, const uint8_t* builtin, uint8_t* dst) {
     FIL f;
-    if (f_open(&f, path, FA_READ) != FR_OK) return false;
+    const FRESULT opened = f_open(&f, path, FA_READ);
+    if (opened == FR_NO_FILE || opened == FR_NO_PATH) {
+        std::memcpy(dst, builtin, Machine::RomSize);
+        return true;
+    }
+    if (opened != FR_OK) return false;
     UINT n = 0;
     const bool ok = f_size(&f) == Machine::RomSize &&
         f_read(&f, dst, Machine::RomSize, &n) == FR_OK && n == Machine::RomSize;
@@ -363,12 +375,12 @@ bool boot() {
         message("MZ-2000: SD mount failed", "Insert SD and press F10 to retry");
         return false;
     }
-    if (!readRom("0:/mz/ipl.rom", ipl)) {
-        message("MZ-2000: missing or invalid IPL ROM", "Need /mz/ipl.rom (2048 bytes), then F10");
+    if (!readRom("0:/mz/ipl.rom", mz_builtin_ipl, ipl)) {
+        message("MZ-2000: invalid IPL ROM file", "/mz/ipl.rom: 2048 bytes, or delete it; then F10");
         return false;
     }
-    if (!readRom("0:/mz/cgrom.rom", font)) {
-        message("MZ-2000: missing or invalid CGROM", "Need /mz/cgrom.rom (2048 bytes), then F10");
+    if (!readRom("0:/mz/cgrom.rom", mz_builtin_cgrom, font)) {
+        message("MZ-2000: invalid CGROM file", "/mz/cgrom.rom: 2048 bytes, or delete it; then F10");
         return false;
     }
     ejectTape();

@@ -68,7 +68,7 @@ set(CPU_MHZ 400)
 #set(CPU_MHZ 500)
 #set(CPU_MHZ 520)
 
-set (PORT_VERSION "0.1.9")
+set (PORT_VERSION "0.1.10")
 
 # MZ-2000: 640x480@60 is the default; 800x600 is retained for A/B tests.
 option(MZ_HDMI_640 "Use 640x480 HDMI instead of 800x600" ON)
@@ -160,6 +160,14 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/MzZ80.cmake")
 set(SRC
     src/pico/MzBoot.cpp
     src/mz2000/Machine.cpp
+    src/pico/MzRoms.S
+)
+
+# Встроенные IPL и CGROM; файлы в /mz на карте имеют приоритет.
+set(MZ_ROM_DIR "${CMAKE_CURRENT_LIST_DIR}/sdcard/MZ")
+set_source_files_properties(src/pico/MzRoms.S PROPERTIES
+    COMPILE_DEFINITIONS "MZ_IPL_ROM=\"${MZ_ROM_DIR}/ipl.rom\";MZ_CGROM_ROM=\"${MZ_ROM_DIR}/cgrom.rom\""
+    OBJECT_DEPENDS "${MZ_ROM_DIR}/ipl.rom;${MZ_ROM_DIR}/cgrom.rom"
 )
 
 add_executable(${PROJECT_NAME} ${SRC})

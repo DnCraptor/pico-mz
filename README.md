@@ -1,7 +1,7 @@
 # Sharp MZ-2000 для Murmulator — pico-mz
 
 Эмулятор Sharp MZ-2000 для плат Murmulator на RP2350 (Raspberry Pi Pico 2).
-Проект находится в разработке. Текущая версия прошивки — 0.1.9
+Проект находится в разработке. Текущая версия прошивки — 0.1.10
 (история — в [CHANGELOG.md](CHANGELOG.md)).
 Исходный платформенный скелет и часть драйверов унаследованы от порта Emu80
 для Корвета; исполняемое ядро MZ-2000 разработано отдельно.
@@ -12,7 +12,7 @@
 | --- | --- |
 | Z80 | Инструкционное ядро Z80_JLS (по умолчанию), `floooh/chips` как референс; цель 4 МГц |
 | Память | 64 КиБ RAM, 3 × 16 КиБ графической VRAM, 2 КиБ текстовой VRAM |
-| ROM | Оригинальные IPL и CGROM, по 2 КиБ, с SD-карты |
+| ROM | Оригинальные IPL и CGROM, по 2 КиБ, встроены в прошивку; можно заменить файлами на SD-карте |
 | Видео | 640×200, текст 40/80 колонок, 8 цветов, монохромный зелёный и цветной монитор |
 | HDMI | 640×480@60 с удвоением строк; 800×600@60 для сравнения |
 | VGA | 640×480@60 с удвоением строк, Murmulator 1.x и 2.0 |
@@ -50,24 +50,24 @@ VGA или композит. Видеовыход выбирается файл�
 аналоговым выходом; на остальных прошивка выбирает его сама при старте.
 `HDMI-HSTX` и `-HDMI-AUDIO` — звук ещё и по HDMI, см. «HDMI и USB-захват».
 
-| Файл версии 0.1.9 | Плата | Чип | Видео | Аналоговый звук |
+| Файл версии 0.1.10 | Плата | Чип | Видео | Аналоговый звук |
 | --- | --- | --- | --- | --- |
-| `m1p2-mz-252-HDMI-DVI-0.1.9.uf2` | Murmulator 1.x | RP2350 | HDMI | PWM/I2S, автоопределение |
-| `m1p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.9.uf2` | Murmulator 1.x | RP2350 | HDMI со звуком | PWM/I2S, автоопределение |
-| `m1p2-mz-252-VGA-0.1.9.uf2` | Murmulator 1.x | RP2350 | VGA | PWM/I2S, автоопределение |
-| `m1p2-mz-324-TV-SOFT-PAL-0.1.9.uf2` | Murmulator 1.x | RP2350 | Композит PAL | PWM/I2S, автоопределение |
-| `m1p2-mz-315-TV-SOFT-NTSC-0.1.9.uf2` | Murmulator 1.x | RP2350 | Композит NTSC | PWM/I2S, автоопределение |
-| `m2p2-mz-252-HDMI-DVI-0.1.9.uf2` | Murmulator 2.0 | RP2350 | HDMI | PWM/I2S, автоопределение |
-| `m2p2-mz-252-HDMI-HSTX-0.1.9.uf2` | Murmulator 2.0 | RP2350 | HDMI со звуком | PWM/I2S, автоопределение |
-| `m2p2-mz-252-VGA-0.1.9.uf2` | Murmulator 2.0 | RP2350 | VGA | PWM/I2S, автоопределение |
-| `m2p2-mz-324-TV-SOFT-PAL-0.1.9.uf2` | Murmulator 2.0 | RP2350 | Композит PAL | PWM/I2S, автоопределение |
-| `m2p2-mz-315-TV-SOFT-NTSC-0.1.9.uf2` | Murmulator 2.0 | RP2350 | Композит NTSC | PWM/I2S, автоопределение |
-| `PCp2-mz-252-HDMI-DVI-PWM-0.1.9.uf2` | Olimex RP2040-PICO-PC с Pico 2 | RP2350 | HDMI | PWM |
-| `PCp2-mz-252-HDMI-HSTX-PWM-0.1.9.uf2` | Olimex RP2040-PICO-PC с Pico 2 | RP2350 | HDMI со звуком | PWM |
-| `DVp2-mz-252-HDMI-DVI-I2S-0.1.9.uf2` | Pimoroni Pico DV Demo Base с Pico 2 | RP2350 | HDMI | I2S |
-| `DVp2-mz-252-HDMI-DVI-I2S-HDMI-AUDIO-0.1.9.uf2` | Pimoroni Pico DV Demo Base с Pico 2 | RP2350 | HDMI со звуком | I2S |
-| `z0p2-mz-252-HDMI-DVI-0.1.9.uf2` | Waveshare RP2350-PiZero | RP2350B | HDMI | PWM/I2S, автоопределение |
-| `z0p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.9.uf2` | Waveshare RP2350-PiZero | RP2350B | HDMI со звуком | PWM/I2S, автоопределение |
+| `m1p2-mz-252-HDMI-DVI-0.1.10.uf2` | Murmulator 1.x | RP2350 | HDMI | PWM/I2S, автоопределение |
+| `m1p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.10.uf2` | Murmulator 1.x | RP2350 | HDMI со звуком | PWM/I2S, автоопределение |
+| `m1p2-mz-252-VGA-0.1.10.uf2` | Murmulator 1.x | RP2350 | VGA | PWM/I2S, автоопределение |
+| `m1p2-mz-324-TV-SOFT-PAL-0.1.10.uf2` | Murmulator 1.x | RP2350 | Композит PAL | PWM/I2S, автоопределение |
+| `m1p2-mz-315-TV-SOFT-NTSC-0.1.10.uf2` | Murmulator 1.x | RP2350 | Композит NTSC | PWM/I2S, автоопределение |
+| `m2p2-mz-252-HDMI-DVI-0.1.10.uf2` | Murmulator 2.0 | RP2350 | HDMI | PWM/I2S, автоопределение |
+| `m2p2-mz-252-HDMI-HSTX-0.1.10.uf2` | Murmulator 2.0 | RP2350 | HDMI со звуком | PWM/I2S, автоопределение |
+| `m2p2-mz-252-VGA-0.1.10.uf2` | Murmulator 2.0 | RP2350 | VGA | PWM/I2S, автоопределение |
+| `m2p2-mz-324-TV-SOFT-PAL-0.1.10.uf2` | Murmulator 2.0 | RP2350 | Композит PAL | PWM/I2S, автоопределение |
+| `m2p2-mz-315-TV-SOFT-NTSC-0.1.10.uf2` | Murmulator 2.0 | RP2350 | Композит NTSC | PWM/I2S, автоопределение |
+| `PCp2-mz-252-HDMI-DVI-PWM-0.1.10.uf2` | Olimex RP2040-PICO-PC с Pico 2 | RP2350 | HDMI | PWM |
+| `PCp2-mz-252-HDMI-HSTX-PWM-0.1.10.uf2` | Olimex RP2040-PICO-PC с Pico 2 | RP2350 | HDMI со звуком | PWM |
+| `DVp2-mz-252-HDMI-DVI-I2S-0.1.10.uf2` | Pimoroni Pico DV Demo Base с Pico 2 | RP2350 | HDMI | I2S |
+| `DVp2-mz-252-HDMI-DVI-I2S-HDMI-AUDIO-0.1.10.uf2` | Pimoroni Pico DV Demo Base с Pico 2 | RP2350 | HDMI со звуком | I2S |
+| `z0p2-mz-252-HDMI-DVI-0.1.10.uf2` | Waveshare RP2350-PiZero | RP2350B | HDMI | PWM/I2S, автоопределение |
+| `z0p2-mz-252-HDMI-DVI-HDMI-AUDIO-0.1.10.uf2` | Waveshare RP2350-PiZero | RP2350B | HDMI со звуком | PWM/I2S, автоопределение |
 
 ### HDMI и USB-захват
 
@@ -99,15 +99,14 @@ GP12–GP19 на Murmulator 2.0. Композит рассчитан на раз
   композите у него будет цветная кайма. Для текста удобнее VGA или HDMI.
 - Звук в этих сборках только аналоговый.
 
-Прошейте UF2 через BOOTSEL. Для текущего этапа нужна SD-карта с файлами
-ниже.
+Прошейте UF2 через BOOTSEL. Нужна SD-карта с каталогом `/mz`.
 
 ## SD-карта
 
 ```
 /mz/
-    ipl.rom       # 2048 байт
-    cgrom.rom     # 2048 байт
+    ipl.rom       # необязательный, 2048 байт, вместо встроенного
+    cgrom.rom     # необязательный, 2048 байт, вместо встроенного
     boot.mzt      # необязательная диагностическая кассета
     boot-sound.mzt # необязательный звуковой тест
     games/        # произвольные подкаталоги, MZT/MZF/DAT/D88/DSK/2D
@@ -138,11 +137,13 @@ APSS-P около 40 мс из руководства Sharp отдельно н�
 https://github.com/kuran-kuran/BasicConverter; APSS-P и RDATA — с таблицей
 4-3 руководства MZ-2000. Аппаратная проверка поиска и исполнения
 BASIC-диагностики требуется.
-Неверный размер ROM вызывает диагностическое сообщение; после исправления
-файлов нажмите F10 для повторного запуска.
+IPL и CGROM встроены в прошивку из `sdcard/MZ`. Если на карте есть
+`/mz/ipl.rom` или `/mz/cgrom.rom`, берётся файл с карты, каждый отдельно.
+Неверный размер такого файла вызывает диагностическое сообщение; исправьте
+или удалите файл и нажмите F10 для повторного запуска.
 
-Для совместимости с комплектом MAME: `mz20ipl.bin` (CRC32 D7CCF37F)
-переименовать в `ipl.rom`; `font.bin` (CRC32 6AE6CE8E) — в `cgrom.rom`.
+Встроенные файлы те же, что в комплекте MAME: `mz20ipl.bin` (CRC32 D7CCF37F)
+и `font.bin` (CRC32 6AE6CE8E).
 В MAME `font.bin` помечен BAD_DUMP; это восстановленная таблица символов,
 не подтверждённый оригинальный CGROM. Можно использовать собственный
 совместимый дамп объёмом 2048 байт. Прошивка проверяет размер, а не CRC.
