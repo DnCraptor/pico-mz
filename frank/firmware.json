@@ -1,0 +1,65 @@
+{
+  "$schema": "https://raw.githubusercontent.com/rh1tech/frank-firmware/main/schema/firmware.schema.json",
+  "schema": 1,
+  "slug": "pico-mz",
+  "name": "Sharp MZ-2000",
+  "category": "computer",
+  "authors": [
+    "DnCraptor",
+    "nezipop (MZ-2K Player)",
+    "jsanchezv (Z80_JLS)"
+  ],
+  "psram": "none",
+  "audio": [
+    "I2S",
+    "PWM",
+    "HDMI"
+  ],
+  "text": {
+    "en": {
+      "excerpt": "Sharp MZ-2000, a Japanese Z80 home computer with a built-in cassette deck: cassettes and floppies from the SD card.",
+      "summary": "An emulator of the Sharp MZ-2000, a Japanese Z80 computer with a green monitor and a cassette deck in one case. The IPL and the character ROM are built in. Cassettes, floppy images and DAT programs are chosen in a browser on the screen; PSRAM is not needed.",
+      "highlights": [
+        "Z80A at 4 MHz, 640x200 graphics, 40 and 80 column text, green or color monitor.",
+        "MZT and MZF cassettes, read and written on the SD card; a program can also be started directly.",
+        "Four floppy drives: D88, 2D and DSK images, writing is optional.",
+        "Eight quick save slots and .mzs state files.",
+        "HDMI, VGA or composite PAL/NTSC, depending on the board and the file.",
+        "Sound on PWM or an I2S DAC; in some files through the HDMI cable too.",
+        "PS/2 and USB keyboards."
+      ]
+    },
+    "ru": {
+      "excerpt": "Sharp MZ-2000, японский компьютер на Z80 со встроенным магнитофоном: кассеты и дискеты с SD-карты.",
+      "summary": "Эмулятор Sharp MZ-2000, японского компьютера на Z80 с зелёным монитором и магнитофоном в одном корпусе. IPL и знакогенератор встроены. Кассеты, образы дискет и программы DAT выбираются в браузере на экране; PSRAM не нужна.",
+      "highlights": [
+        "Z80A 4 МГц, графика 640x200, текст 40 и 80 колонок, зелёный или цветной монитор.",
+        "Кассеты MZT и MZF: чтение и запись на SD-карте; программу можно запустить и напрямую.",
+        "Четыре дисковода: образы D88, 2D и DSK, запись по желанию.",
+        "Восемь слотов быстрого сохранения и файлы состояния .mzs.",
+        "HDMI, VGA или композит PAL/NTSC, смотря какая плата и какой файл.",
+        "Звук на PWM или I2S-ЦАП, в некоторых файлах ещё и по кабелю HDMI.",
+        "Клавиатуры PS/2 и USB."
+      ]
+    }
+  },
+  "entries": [
+    {
+      "id": "pico-mz",
+      "title": "Sharp MZ-2000",
+      "description": "Sharp MZ-2000, a Japanese Z80 computer. Cassettes (MZT) and floppies (D88, 2D, DSK) from the /mz folder of the SD card.",
+      "controls": "F10: cassettes and disks, F1 there: help, F11: reset, F12: green or color monitor.",
+      "cover": "cover.png",
+      "coverCredit": {
+        "source": "Sharp MZ-2000 brochure (Japan)",
+        "author": "Sharp Corporation"
+      },
+      "launcher": false
+    }
+  ],
+  "files": [
+    { "match": "*-HDMI-DVI-*", "video": "HDMI" },
+    { "match": "*-HDMI-AUDIO-*", "variant": "sound over HDMI" },
+    { "match": "*-TV-SOFT-NTSC-*", "variant": "NTSC" }
+  ]
+}
