@@ -58,7 +58,7 @@ video adaptation and platform loop. Validate boot and timing on actual ROMs.
 The `tape_monitor` test covers RDATA during playback and WDATA during
 recording, mixed with PC2 at 48 kHz. It compares single-T-state and batched
 execution, checks monitor muting during REC, and verifies that PB6 does not
-expose WDATA. On hardware, Ctrl+F8 toggles both playback and recording audio.
+expose WDATA. On hardware, Ctrl+Shift+F8 toggles both playback and recording audio.
 
 ## References / attribution
 

@@ -18,6 +18,7 @@
 #include "MzTapeBrowser.h"
 #include "MzNewDisk.h"
 #include "MzSnapshot.h"
+#include "MzAudio.h"
 #include "font8x8.h"
 
 namespace {
@@ -689,18 +690,19 @@ enum BrowserKey : uint32_t { Up=1, Down=2, PgUp=4, PgDown=8, Parent=16,
     Drive1=1024, Drive2=2048, Drive3=4096, Drive4=8192, NewDisk=16384, DeleteFile=32768, BlankTape=65536,
     Help=131072, TapeHome=262144, TapeEnd=524288, TapePrev=1048576, TapeNext=2097152 };
 uint32_t browserKeys() {
-    return (held(0x52) ? Up : 0) | (held(0x51) ? Down : 0) |
-        (held(0x4b) ? PgUp : 0) | (held(0x4e) ? PgDown : 0) |
-        (held(0x2a) || held(0x50) ? Parent : 0) |
-        (held(0x28) || held(0x58) ? Enter : 0) | (held(0x29) ? Escape : 0) |
-        (held(0x08) ? Eject : 0) | (held(0x15) ? Refresh : 0) |
-        (held(0x07) ? EjectDisk : 0) |
-        (held(0x1e) ? Drive1 : 0) | (held(0x1f) ? Drive2 : 0) |
-        (held(0x20) ? Drive3 : 0) | (held(0x21) ? Drive4 : 0) |
-        (held(0x11) ? NewDisk : 0) | (held(0x4c) ? DeleteFile : 0) |
-        (held(0x05) ? BlankTape : 0) | (held(0x3a) ? Help : 0) |
-        (held(0x4a) ? TapeHome : 0) | (held(0x4d) ? TapeEnd : 0) |
-        (held(0x2f) ? TapePrev : 0) | (held(0x30) ? TapeNext : 0);
+    const auto bit = [](bool down, BrowserKey key) { return down ? uint32_t(key) : 0u; };
+    return bit(held(0x52), Up) | bit(held(0x51), Down) |
+        bit(held(0x4b), PgUp) | bit(held(0x4e), PgDown) |
+        bit(held(0x2a) || held(0x50), Parent) |
+        bit(held(0x28) || held(0x58), Enter) | bit(held(0x29), Escape) |
+        bit(held(0x08), Eject) | bit(held(0x15), Refresh) |
+        bit(held(0x07), EjectDisk) |
+        bit(held(0x1e), Drive1) | bit(held(0x1f), Drive2) |
+        bit(held(0x20), Drive3) | bit(held(0x21), Drive4) |
+        bit(held(0x11), NewDisk) | bit(held(0x4c), DeleteFile) |
+        bit(held(0x05), BlankTape) | bit(held(0x3a), Help) |
+        bit(held(0x4a), TapeHome) | bit(held(0x4d), TapeEnd) |
+        bit(held(0x2f), TapePrev) | bit(held(0x30), TapeNext);
 }
 void handleBrowser(uint32_t edges) {
     if (!edges) return;
@@ -1016,9 +1018,8 @@ int main() {
     multicore_launch_core1(videoCore);
     multicore_fifo_pop_blocking(); // framebuffer initialized by core1
     running = boot();
-#ifdef MZ_HDMI_AUDIO
-    machine.setAudioSink(mz_hdmi_push_audio_sample);
-#endif
+    startAudio();
+    machine.setAudioSink(audioSinkSample);
     uint64_t deadline = time_us_64();
     unsigned frameTicks = 0;
     uint64_t statsSince = deadline;
@@ -1085,6 +1086,7 @@ int main() {
                 b.text("  dropped "); b.number(dropped - previousDropped);
                 b.text("  fill "); b.number(fill);
                 b.text(" Renderms "); b.number(renderUs / 1000u);
+                b.text("  Out "); b.text(audioOutputName());
                 ++statsRevision;
             }
             previousMissing = missing;

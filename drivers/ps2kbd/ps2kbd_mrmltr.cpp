@@ -9,8 +9,12 @@
 // https://wiki.osdev.org/PS/2_Keyboard
 //
 #include "ps2kbd_mrmltr.h"
-#ifdef PS2KBD_REVERSED_PINS
+// The PIO WAIT instructions use the clock GPIO number directly, so each clock
+// pin needs its own program. Keep in sync with KBD_CLOCK_PIN in boards/*.h.
+#if defined(KBD_CLOCK_PIN) && (KBD_CLOCK_PIN == 2)
 #include "ps2kbd_mrmltr2.pio.h"
+#elif defined(KBD_CLOCK_PIN) && (KBD_CLOCK_PIN == 14)
+#include "ps2kbd_mrmltr14.pio.h"
 #else
 #include "ps2kbd_mrmltr.pio.h"
 #endif
@@ -387,16 +391,20 @@ void Ps2Kbd_Mrmltr::init_gpio() {
     // get a state machine
     _sm = pio_claim_unused_sm(_pio, true);
     // reserve program space in SM memory
-#ifdef PS2KBD_REVERSED_PINS
+#if defined(KBD_CLOCK_PIN) && (KBD_CLOCK_PIN == 2)
     uint offset = pio_add_program(_pio, &m2ps2kbd_program);
+#elif defined(KBD_CLOCK_PIN) && (KBD_CLOCK_PIN == 14)
+    uint offset = pio_add_program(_pio, &m14ps2kbd_program);
 #else
     uint offset = pio_add_program(_pio, &ps2kbd_program);
 #endif
     // Set pin directions base
     pio_sm_set_consecutive_pindirs(_pio, _sm, _base_gpio, 2, false);
     // program the start and wrap SM registers
-#ifdef PS2KBD_REVERSED_PINS
+#if defined(KBD_CLOCK_PIN) && (KBD_CLOCK_PIN == 2)
     pio_sm_config c = m2ps2kbd_program_get_default_config(offset);
+#elif defined(KBD_CLOCK_PIN) && (KBD_CLOCK_PIN == 14)
+    pio_sm_config c = m14ps2kbd_program_get_default_config(offset);
 #else
     pio_sm_config c = ps2kbd_program_get_default_config(offset);
 #endif

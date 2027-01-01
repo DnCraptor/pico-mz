@@ -44,7 +44,7 @@ set(CPU_MHZ 400)
 #set(CPU_MHZ 500)
 #set(CPU_MHZ 520)
 
-set (PORT_VERSION "0.1.6")
+set (PORT_VERSION "0.1.7")
 
 # Olimex RP2040-PICO-PC: единственный видеовыход — HDMI (libdvi).
 IF(${PICO_BOARD} MATCHES "olimex-pico-pc")
@@ -187,23 +187,6 @@ endif()
 target_link_options(${PROJECT_NAME} PRIVATE -Xlinker --print-memory-usage --data-sections)
 target_compile_definitions(${PROJECT_NAME} PRIVATE FLASH_SIZE=${FLASH_SIZE})
 
-if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
-target_compile_options(${PROJECT_NAME} PUBLIC
-        -Wno-error=suggest-attribute=format
-        -Wno-error=cast-qual
-        -Wno-error=unused-parameter
-        -Wno-error=conversion
-        -Wno-error=format=
-        -Wno-error=sign-compare
-        -Wno-error=missing-field-initializers
-        -Wno-error=switch
-        -Wno-error=implicit-fallthrough=
-        -Wno-error=stringop-truncation
-        -Wno-error=restrict
-        -w
-)
-endif ()
-
 # performance:
 target_compile_options(${PROJECT_NAME} PRIVATE
     -O3 -ffunction-sections -fdata-sections
@@ -279,18 +262,18 @@ else()
 endif()
 
 
-# Звук. Одна прошивка обслуживает и ШИМ-плату, и I2S-плату: тип выхода
-# определяется электрической прозвонкой выводов при старте (см.
-# palProbeAudioOutput). AUDIO_PWM определять НЕЛЬЗЯ — иначе в драйвере audio
-# включается ветка AUDIO_PWM_PIN и i2s_init() не настраивает PIO.
+# Звук. Одна прошивка обслуживает и PWM-плату, и I2S-плату: тип выхода
+# определяется электрической прозвонкой выводов при старте (см. startAudio()
+# в src/pico/MzAudio.h), если плата не задаёт AUDIO_FORCE_PWM/I2S.
+# AUDIO_PWM определять НЕЛЬЗЯ — иначе в драйвере audio включается ветка
+# AUDIO_PWM_PIN и i2s_init() не настраивает PIO.
 IF(CS4334)
     target_compile_definitions(${PROJECT_NAME} PRIVATE I2S_CS4334)
     SET(BUILD_NAME "${BUILD_NAME}-CS4334")
 ENDIF()
 # Olimex RP2040-PICO-PC: PWM является единственным допустимым звуковым
-# выходом. HWAY использует тот же PWM slice, что и аппаратный DVI clock,
-# поэтому динамическое переключение гасит HDMI. I2S/HWAY также не должны
-# восстанавливаться из конфигурационного файла.
+# выходом (I2S на этой плате не разведён). Аппаратный DVI clock на PIO,
+# поэтому PWM-каналы GP27/GP28 свободны для звука.
 IF(${PICO_BOARD} MATCHES "olimex-pico-pc")
     SET(AUDIO_FORCE_PWM ON)
 ENDIF()
@@ -301,13 +284,15 @@ IF(${PICO_BOARD} MATCHES "pimoroni-pico-dv")
     SET(AUDIO_FORCE_I2S ON)
 ENDIF()
 
-# Принудительный выбор в обход прозвонки, если она ошибается на какой-то плате
+# Принудительный выбор звука попадает в имя файла суффиксом после видео:
+# <board>-mz-<mhz>-HDMI-DVI[-PWM|-I2S]-<version>.uf2
+SET(MZ_AUDIO_SUFFIX "")
 IF(AUDIO_FORCE_PWM)
     target_compile_definitions(${PROJECT_NAME} PRIVATE AUDIO_FORCE_PWM)
-    SET(BUILD_NAME "${BUILD_NAME}-PWM")
+    SET(MZ_AUDIO_SUFFIX "-PWM")
 ELSEIF(AUDIO_FORCE_I2S)
     target_compile_definitions(${PROJECT_NAME} PRIVATE AUDIO_FORCE_I2S)
-    SET(BUILD_NAME "${BUILD_NAME}-I2S")
+    SET(MZ_AUDIO_SUFFIX "-I2S")
 ENDIF()
 
 IF(TFT)
@@ -364,7 +349,7 @@ ELSEIF(HDMI_DVI)
         target_compile_definitions(${PROJECT_NAME} PRIVATE DVI_USE_PIO_CLOCK)
     ENDIF()
     target_link_libraries(${PROJECT_NAME} PRIVATE hdmi-dvi)
-    SET(BUILD_NAME "${BUILD_NAME}-HDMI-DVI-${PORT_VERSION}")
+    SET(BUILD_NAME "${BUILD_NAME}-HDMI-DVI${MZ_AUDIO_SUFFIX}-${PORT_VERSION}")
 ELSEIF(SOFTTV)
     target_compile_definitions(${PROJECT_NAME} PRIVATE SOFTTV)
     target_link_libraries(${PROJECT_NAME} PRIVATE tv-software)
