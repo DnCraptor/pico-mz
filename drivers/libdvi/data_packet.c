@@ -5,7 +5,9 @@
 // Compute 8 Parity Start
 // Parity table is build statically with the following code
 // for (int i = 0; i < 256; ++i){v_[i] = (i ^ (i >> 1) ^ (i >> 2) ^ (i >> 3) ^ (i >> 4) ^ (i >> 5) ^ (i >> 6) ^ (i >> 7)) & 1;}
-const uint8_t parityTable[32] = { 0x96, 0x69, 0x69, 0x96, 0x69, 0x96, 0x96, 0x69, 0x69, 0x96, 0x96, 0x69, 0x96, 0x69, 0x69, 0x96, 0x69, 0x96, 0x96, 0x69, 0x96, 0x69, 0x69, 0x96, 0x96, 0x69, 0x69, 0x96, 0x69, 0x96, 0x96, 0x69 };
+// Всё, что читает обработчик строк, лежит в SRAM: промах кэша flash задерживает
+// его и срывает поток TMDS.
+const uint8_t __not_in_flash_func(parityTable)[32] = { 0x96, 0x69, 0x69, 0x96, 0x69, 0x96, 0x96, 0x69, 0x69, 0x96, 0x96, 0x69, 0x96, 0x69, 0x69, 0x96, 0x69, 0x96, 0x96, 0x69, 0x96, 0x69, 0x69, 0x96, 0x96, 0x69, 0x69, 0x96, 0x69, 0x96, 0x96, 0x69 };
 bool __not_in_flash_func(compute8)(uint8_t index) { 
     return (parityTable[index / 8] >> (index % 8)) & 0x01; 
 }
@@ -203,6 +205,8 @@ void __not_in_flash_func(set_null)(void *data, int size) {
     register unsigned char *ptr = (unsigned char *) data;
     for (int i=0; i< size; i++) {
         ptr[i] = 0;
+        // Иначе GCC заменяет цикл вызовом memset из flash.
+        __asm volatile ("" ::: "memory");
     }
 }
 
@@ -226,23 +230,19 @@ static inline uint8_t iec60958_cs_byte4(int audio_freq) {
     return 0x02 | origfs; // 16-bit samples + original sample frequency
 }
 
-static inline uint8_t iec60958_channel_status_bit(int audio_freq, int frame_index) {
-    // IEC 60958 consumer channel-status block, 192 frames = 24 bytes.
-    // byte0: consumer/audio/not-copyright/no-emphasis
-    // byte1: general category code
-    // byte2: source/channel unspecified
-    // byte3: sample frequency
-    // byte4: word length + original sample frequency
-    uint8_t byte;
-    switch (frame_index >> 3) {
-        case 0:  byte = 0x04; break;
-        case 1:  byte = 0x00; break;
-        case 2:  byte = 0x00; break;
-        case 3:  byte = iec60958_cs_byte3(audio_freq); break;
-        case 4:  byte = iec60958_cs_byte4(audio_freq); break;
-        default: byte = 0x00; break;
-    }
-    return (byte >> (frame_index & 7)) & 1;
+// IEC 60958 consumer channel-status block, 192 frames = 24 bytes; bytes 5..23
+// are zero. Filled once by set_audio_info_frame(), read by the line IRQ.
+// byte0: consumer/audio/not-copyright/no-emphasis
+// byte1: general category code
+// byte2: source/channel unspecified
+// byte3: sample frequency
+// byte4: word length + original sample frequency
+static uint8_t iec60958_cs[5] = { 0x04, 0x00, 0x00, 0x01, 0x02 };
+
+static inline uint8_t iec60958_channel_status_bit(int frame_index) {
+    const unsigned byte = (unsigned)frame_index >> 3;
+    if (byte >= sizeof(iec60958_cs)) return 0;
+    return (iec60958_cs[byte] >> (frame_index & 7)) & 1;
 }
 
 #ifdef MZ_HDMI_AUDIO
@@ -250,7 +250,7 @@ static inline uint8_t iec60958_channel_status_bit(int audio_freq, int frame_inde
 volatile uint32_t mz_hdmi_missing_samples = 0;
 #endif
 
-int  __not_in_flash_func(set_audio_sample)(data_packet_t *data_packet, audio_ring_t *audio_ring, const int n, int frameCt, int audio_freq) {
+int  __not_in_flash_func(set_audio_sample)(data_packet_t *data_packet, audio_ring_t *audio_ring, const int n, int frameCt) {
     const int layout = 0;
     const int samplePresent = (1 << n) - 1;
     const int B = (frameCt < n) ? (1 << frameCt) : 0;
@@ -279,7 +279,7 @@ int  __not_in_flash_func(set_audio_sample)(data_packet_t *data_packet, audio_rin
         }
 
         const int frame_index = (192 - frameCt) & 191;
-        const uint8_t c = iec60958_channel_status_bit(audio_freq, frame_index);
+        const uint8_t c = iec60958_channel_status_bit(frame_index);
         const uint8_t vuc = (0u << 0) | (0u << 1) | (c << 2);
         uint8_t *d = data_packet->subpacket[i];
         d[0] = 0;
@@ -326,6 +326,8 @@ void set_audio_clock_regeneration(data_packet_t *data_packet, int cts, int n) {
 }
 
 void set_audio_info_frame(data_packet_t *data_packet, int freq) {
+    iec60958_cs[3] = iec60958_cs_byte3(freq);
+    iec60958_cs[4] = iec60958_cs_byte4(freq);
     set_null(data_packet, sizeof(data_packet_t));
     data_packet->header[0] = 0x84;
     data_packet->header[1] = 1;  // version

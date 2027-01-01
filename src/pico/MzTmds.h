@@ -38,6 +38,22 @@ static inline void mz_tmds_init(mz_tmds_table_t* table) {
     }
 }
 
+// Pairs for plain DVI output (no HDMI audio), same table format. Cheap USB
+// capture devices drop the legal pairs above after about 0.1 s but keep the
+// pairs of Murmulator OS / pico-spec: the second symbol of an equal pair is
+// the first one with D0-7 flipped. An 80-column pair may hold two different
+// pixels; 0x100 and 0x2ff already cancel each other, so every pair has zero
+// disparity and no state is carried over. Values differ from 0/255 by 1 LSB.
+static inline unsigned mz_tmds_dvi_pair(unsigned first, unsigned second) {
+    const unsigned a = first ? 0x2ffu : 0x100u;
+    const unsigned b = second ? 0x2ffu : 0x100u;
+    return a | ((a == b ? a ^ 0xffu : b) << 10);
+}
+static inline void mz_tmds_init_dvi(mz_tmds_table_t* table) {
+    for (unsigned i = 0; i < 9 * 32; ++i)
+        table->step[i] = mz_tmds_dvi_pair(i & 1u, i & 16u) | (MZ_TMDS_ZERO << 20);
+}
+
 // Every call begins after horizontal control symbols, so reset running
 // disparity separately in each lane. No heuristic dependent on pixel runs.
 // pairs is the complete active HDMI width/2 (including any black side bars).

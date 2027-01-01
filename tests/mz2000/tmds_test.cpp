@@ -43,7 +43,35 @@ static void compare(const mz_tmds_table_t& t, const std::vector<uint8_t>& in) {
         }
     }
 }
+// DVI decoder (without the disparity rules).
+static unsigned decode(unsigned s) {
+    unsigned q = s & 0xffu;
+    if (s & 0x200u) q ^= 0xffu;
+    unsigned v = q & 1u;
+    for (unsigned i = 1; i < 8; ++i)
+        v |= (((q >> i) ^ (q >> (i-1)) ^ unsigned(!(s & 0x100u))) & 1u) << i;
+    return v;
+}
+static void dviPairs() {
+    mz_tmds_table_t t{}; mz_tmds_init_dvi(&t);
+    std::vector<uint8_t> in(256);
+    for (unsigned i=0;i<256;++i) in[i]=uint8_t(i);
+    std::vector<uint32_t> out(3*256);
+    mz_tmds_encode_pairs(&t,in.data(),out.data(),256);
+    const unsigned shift[3] = {0,2,1};
+    for (unsigned lane=0;lane<3;++lane) for (unsigned i=0;i<256;++i) {
+        const unsigned w=out[lane*256+i], c=i>>shift[lane];
+        CHECK(w < (1u<<20) && ones(w)==10); // zero disparity in every pair
+        for (unsigned p=0;p<2;++p) {
+            const unsigned v=decode((w>>(10*p))&0x3ffu);
+            CHECK((c>>(4*p))&1u ? v>=254 : v<=1);
+        }
+        // Equal pixels: exactly the pico-mz700/pico-spec pair.
+        if (!((c^(c>>4))&1u)) CHECK((w>>10)==((w&0x3ffu)^0xffu));
+    }
+}
 int main() {
+    dviPairs();
     mz_tmds_table_t t{}; mz_tmds_init(&t);
     for (unsigned d=0;d<9;++d) for (unsigned k=0;k<32;++k) {
         int rd=int(d)*2-8;

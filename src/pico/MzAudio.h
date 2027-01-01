@@ -14,7 +14,9 @@
 #include <hardware/sync.h>
 #include <pico/time.h>
 #include "audio.h"
+#ifdef MZ_HDMI_AUDIO
 #include "hdmi-dvi.h"
+#endif
 #include "mz2000/Beeper.h"
 
 namespace {
@@ -27,6 +29,7 @@ static volatile int16_t audioRing[AudioRingSize];
 static volatile uint32_t audioHead = 0, audioTail = 0;
 static int16_t audioLast = 0;
 static uint32_t audioUnderrun = 0;
+static volatile uint32_t audioMissing = 0, audioDropped = 0;
 static int32_t audioPwmErr = 0;
 static int32_t audioPeriodErr = 0;
 static int audioPeriod = 20;
@@ -203,6 +206,7 @@ static bool __not_in_flash_func(audioTimerCallback)(repeating_timer_t* rt) {
         audioTail = (audioTail + 1u) & AudioRingMask;
         audioUnderrun = 0;
     } else if (audioUnderrun < 64) {
+        audioMissing = audioMissing + 1u;
         // Hold the last sample briefly across scheduling jitter, then go
         // silent when the machine/menu stops producing samples.
         ++audioUnderrun;
@@ -229,10 +233,24 @@ static void __not_in_flash_func(audioSinkSample)(int16_t sample) {
             audioRing[audioHead] = sample;
             __dmb();
             audioHead = next;
+        } else {
+            audioDropped = audioDropped + 1u;
         }
     }
 #ifdef MZ_HDMI_AUDIO
     mz_hdmi_push_audio_sample(sample);
+#endif
+}
+
+// PCM counters for the statistics line: the HDMI ring when HDMI carries the
+// sound, otherwise the PWM/I2S one.
+static void audioStats(uint32_t* missing, uint32_t* dropped, uint32_t* fill) {
+#ifdef MZ_HDMI_AUDIO
+    mz_hdmi_audio_stats(missing, dropped, fill);
+#else
+    *missing = audioMissing;
+    *dropped = audioDropped;
+    *fill = (audioHead - audioTail) & AudioRingMask;
 #endif
 }
 

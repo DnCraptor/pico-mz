@@ -664,9 +664,15 @@ static void build_palette(bool color)
 }
 
 static void build_blank_line(void) {
+#ifndef MZ_HDMI_AUDIO
+    // Рамка теми же парами, что и картинка: см. mz_tmds_dvi_pair().
+    const uint32_t pair = mz_tmds_dvi_pair(0, 0);
+    for (unsigned i = 0; i < TMDS_WORDS; ++i) blank_tmds[i] = pair;
+#else
     video_fill_u8(line_buf, border_color, sizeof(line_buf));
     tmds_encode_palette_data((const uint32_t *)line_buf, tmds_palette,
                              blank_tmds, DVI_FRAME_WIDTH, 6);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -935,7 +941,11 @@ void graphics_init(void) {
 #endif
     menu_text_build_pair_lut();
     menu_text_clear_for_mode();
+#ifdef MZ_HDMI_AUDIO
     mz_tmds_init(&mz_tmds_table);
+#else
+    mz_tmds_init_dvi(&mz_tmds_table);
+#endif
 
     build_palette(true);
     build_blank_line();

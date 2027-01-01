@@ -586,7 +586,7 @@ void dvi_setup_scanline_for_active_with_audio(const struct dvi_timing *t, const 
 	}
 }
 
-const int dvi_lane_options[2][2] = {{1, 3}, {6, 5}};
+static const int __dvi_const(dvi_lane_options)[2][2] = {{1, 3}, {6, 5}};
 void __dvi_func(dvi_update_scanline_data_dma)(const struct dvi_timing *t, const uint32_t *tmdsbuf, struct dvi_scanline_dma_list *l, bool audio) {
 	const int *dvi_lane_option = dvi_lane_options[audio];
 #if DVI_MONOCHROME_TMDS

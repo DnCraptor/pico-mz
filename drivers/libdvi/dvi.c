@@ -442,7 +442,7 @@ bool __dvi_func(dvi_update_data_packet_)(struct dvi_inst *inst, data_packet_t *p
     if (n)
     {
         inst->audio_sample_pos -= (n << 24);
-        inst->audio_frame_count = set_audio_sample(packet, &inst->audio_ring, n, inst->audio_frame_count, inst->audio_freq);
+        inst->audio_frame_count = set_audio_sample(packet, &inst->audio_ring, n, inst->audio_frame_count);
         return true;
     }
 

@@ -25,13 +25,28 @@ set(PICO_BOARD "murmulator" CACHE STRING "Board type")
 
 #set(m1p2-launcher ON)
 
-#set(RGB_TV OFF)
-#set(SOFTTV ON)
-#set(TV_NTSC ON)
-#set(VGA_DRV ON)
-set(HDMI_DVI ON)
+# Видеовыход: HDMI по умолчанию, -DVGA_DRV=ON либо -DSOFTTV=ON (композит;
+# PAL, с -DTV_NTSC=ON — NTSC). VGA и композит выводит резисторный ЦАП, он есть
+# только на Murmulator 1 и 2.
+option(VGA_DRV "VGA 640x480@60 through the resistor DAC" OFF)
+option(SOFTTV "Software composite video through the VGA DAC" OFF)
+option(TV_NTSC "NTSC instead of PAL for SOFTTV" OFF)
+IF(VGA_DRV AND SOFTTV)
+    message(FATAL_ERROR "VGA_DRV and SOFTTV are mutually exclusive")
+ENDIF()
+IF(TV_NTSC AND NOT SOFTTV)
+    message(FATAL_ERROR "TV_NTSC requires SOFTTV")
+ENDIF()
+IF((VGA_DRV OR SOFTTV) AND NOT PICO_BOARD MATCHES "^murmulator2?$")
+    message(FATAL_ERROR "${PICO_BOARD}: only HDMI output is available")
+ENDIF()
+IF(VGA_DRV OR SOFTTV)
+    set(HDMI_DVI OFF)
+ELSE()
+    set(HDMI_DVI ON)
+ENDIF()
 
-#ignored for HDMI
+#задаётся видеовыходом, см. ниже
 #set(CPU_MHZ 366)
 #set(CPU_MHZ 372)
 #set(CPU_MHZ 378)
@@ -44,19 +59,12 @@ set(CPU_MHZ 400)
 #set(CPU_MHZ 500)
 #set(CPU_MHZ 520)
 
-set (PORT_VERSION "0.1.7")
-
-# Olimex RP2040-PICO-PC: единственный видеовыход — HDMI (libdvi).
-IF(${PICO_BOARD} MATCHES "olimex-pico-pc")
-    SET(RGB_TV OFF)
-    SET(SOFTTV OFF)
-    SET(VGA_DRV OFF)
-    SET(HDMI_DVI ON)
-ENDIF()
+set (PORT_VERSION "0.1.8")
 
 # MZ-2000: 640x480@60 is the default; 800x600 is retained for A/B tests.
 option(MZ_HDMI_640 "Use 640x480 HDMI instead of 800x600" ON)
-option(MZ_HDMI_AUDIO "Enable MZ-2000 beeper over HDMI" ON)
+# Дешёвый USB-захват теряет HDMI со звуком, поэтому по умолчанию чистый DVI.
+option(MZ_HDMI_AUDIO "HDMI audio/data islands; cheap USB capture may drop the picture" OFF)
 IF(HDMI_DVI)
     IF(MZ_HDMI_640)
         SET(CPU_MHZ 252)
@@ -64,6 +72,15 @@ IF(HDMI_DVI)
         SET(CPU_MHZ 400)
     ENDIF()
     message(STATUS ">>> HDMI_DVI: CPU_MHZ=${CPU_MHZ}")
+ENDIF()
+# VGA: делитель PIO ровно 10. Композит: частоты, при которых делитель даёт
+# четыре отсчёта на период поднесущей точнее 2 ppm (NTSC — ровно 22).
+IF(VGA_DRV)
+    SET(CPU_MHZ 252)
+ELSEIF(SOFTTV AND TV_NTSC)
+    SET(CPU_MHZ 315)
+ELSEIF(SOFTTV)
+    SET(CPU_MHZ 324)
 ENDIF()
 # TODO: 2040
 IF(RGB_TV)
@@ -122,10 +139,10 @@ add_subdirectory(drivers/psram)
 
 #target_compile_definitions(${PROJECT_NAME} PRIVATE VGA)
 
-# Stage 2: first RP2350/HDMI boot. The retained Korvet Main.cpp still
-# depends on the absent Emu80 PAL and is not part of this target.
-if(NOT PICO_PLATFORM MATCHES "^rp2350" OR NOT HDMI_DVI OR RGB_TV OR SOFTTV OR TFT OR HDMI OR NOT KBDUSB)
-    message(FATAL_ERROR "Stage 2 requires RP2350, HDMI_DVI and KBDUSB")
+# The retained Korvet Main.cpp still depends on the absent Emu80 PAL and is
+# not part of this target.
+if(NOT PICO_PLATFORM MATCHES "^rp2350" OR RGB_TV OR TFT OR HDMI OR NOT KBDUSB)
+    message(FATAL_ERROR "RP2350, KBDUSB and HDMI_DVI, VGA_DRV or SOFTTV are required")
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/MzZ80.cmake")
@@ -349,7 +366,11 @@ ELSEIF(HDMI_DVI)
         target_compile_definitions(${PROJECT_NAME} PRIVATE DVI_USE_PIO_CLOCK)
     ENDIF()
     target_link_libraries(${PROJECT_NAME} PRIVATE hdmi-dvi)
-    SET(BUILD_NAME "${BUILD_NAME}-HDMI-DVI${MZ_AUDIO_SUFFIX}-${PORT_VERSION}")
+    SET(BUILD_NAME "${BUILD_NAME}-HDMI-DVI${MZ_AUDIO_SUFFIX}")
+    IF(MZ_HDMI_AUDIO)
+        SET(BUILD_NAME "${BUILD_NAME}-HDMI-AUDIO")
+    ENDIF()
+    SET(BUILD_NAME "${BUILD_NAME}-${PORT_VERSION}")
 ELSEIF(SOFTTV)
     target_compile_definitions(${PROJECT_NAME} PRIVATE SOFTTV)
     target_link_libraries(${PROJECT_NAME} PRIVATE tv-software)

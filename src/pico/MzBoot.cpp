@@ -111,7 +111,13 @@ static Ps2Kbd_Mrmltr ps2(pio1, KBD_CLOCK_PIN, onPs2);
 void __not_in_flash_func(videoCore)() {
     graphics_init();
     multicore_fifo_push_blocking(1);
+#if defined(VGA_DRV)
+    vga_core_loop();
+#elif defined(SOFTTV)
+    tv_core_loop();
+#else
     hdmi_dvi_core_loop();
+#endif
 }
 void messageText(uint8_t slot, unsigned y, uint8_t color, const char* text) {
     for (unsigned x = 16; *text && x + 8 <= MZ_VIDEO_WIDTH; x += 8, ++text) {
@@ -1025,7 +1031,7 @@ int main() {
     uint64_t statsSince = deadline;
     uint32_t measuredTicks = 0, maxRenderUs = 0, cpuUs = 0, renderUs = 0, resyncs = 0;
     uint32_t previousMissing = 0, previousDropped = 0, fill = 0;
-    mz_hdmi_audio_stats(&previousMissing, &previousDropped, &fill);
+    audioStats(&previousMissing, &previousDropped, &fill);
     bool wasBrowser = browserOpen;
     while (true) {
         inputTick();
@@ -1036,7 +1042,7 @@ int main() {
             snapshotClockReset=false;
             deadline = statsSince = time_us_64();
             measuredTicks = maxRenderUs = cpuUs = renderUs = resyncs = 0;
-            mz_hdmi_audio_stats(&previousMissing, &previousDropped, &fill);
+            audioStats(&previousMissing, &previousDropped, &fill);
             if (restartTiming) { frameTicks = 0; restartTiming = false; }
         }
         wasBrowser = browserOpen;
@@ -1071,7 +1077,7 @@ int main() {
         uint64_t now = time_us_64();
         if (now - statsSince >= 1000000u) {
             uint32_t missing, dropped;
-            mz_hdmi_audio_stats(&missing, &dropped, &fill);
+            audioStats(&missing, &dropped, &fill);
             const uint32_t elapsed = uint32_t(now - statsSince);
             const unsigned khz = unsigned(uint64_t(measuredTicks) * 1000u / elapsed);
             // Report actual ticks per wall-clock second, and counts over this interval.

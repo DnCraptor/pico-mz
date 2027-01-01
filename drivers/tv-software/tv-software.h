@@ -48,11 +48,8 @@ typedef struct tv_out_mode_t {
 extern tv_out_mode_t tv_out_mode;
 void graphics_set_modeTV(tv_out_mode_t mode);
 
-// RP2040: публикация видеопамяти и регистров Вектора для прямого
-// построчного рендеринга без полноэкранного framebuffer.
-void graphics_set_korvet_source(const uint8_t* memory, const uint8_t* palette,
-                                uint8_t border_color, uint8_t line_offset,
-                                bool mode512, bool show_border);
+// Обслуживание кадров на ядре 1. Не возвращается.
+void tv_core_loop(void);
 
 // Пересчитывает делитель PIO под текущую системную частоту. Вызывается из
 // graphics_system_clock_changed() после смены частоты RP2350.
@@ -62,10 +59,10 @@ void tv_software_system_clock_changed(void);
 static const uint8_t textmode_palette[16] = {
     200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215
 };
-static void graphics_set_flashmode(bool flash_line, bool flash_frame) {
-    // dummy
+static inline void graphics_set_flashmode(bool flash_line, bool flash_frame) {
+    (void)flash_line; (void)flash_frame;
 }
 
-static void graphics_set_bgcolor(uint32_t color888) {
-    // dummy
+static inline void graphics_set_bgcolor(uint32_t color888) {
+    (void)color888;
 }
